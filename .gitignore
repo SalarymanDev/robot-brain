@@ -19,6 +19,9 @@ checkpoints/
 certs/
 web/face/node_modules/
 web/face/dist/
+apps/ios-head/node_modules/
+apps/ios-head/ios/
+apps/ios-head/.expo/
 .DS_Store
 .env
 .env.local

@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "LOOI Robot Brain Head",
+    "slug": "robot-brain-head",
+    "version": "0.1.0",
+    "orientation": "landscape",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#05070d",
+    "ios": {
+      "bundleIdentifier": "dev.salaryman.robotbrain.head",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Robot Brain Head connects to your local Mac Brain Server over Wi-Fi.",
+        "NSBonjourServices": ["_robotbrain._tcp"],
+        "NSCameraUsageDescription": "Robot Brain Head uses the front camera as LOOI's local eyes. Frames stay on your local LAN.",
+        "NSMicrophoneUsageDescription": "Robot Brain Head uses the echo-cancelled microphone as LOOI's local ears. Audio stays on your local LAN.",
+        "NSMotionUsageDescription": "Robot Brain Head uses the accelerometer to detect pickup and jolts on LOOI."
+      }
+    },
+    "plugins": [
+      [
+        "expo-screen-orientation",
+        {
+          "initialOrientation": "LANDSCAPE"
+        }
+      ],
+      "./plugins/withScriptSandboxingDisabled"
+    ]
+  }
+}
