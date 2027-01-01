@@ -8,7 +8,7 @@ import socket
 from pathlib import Path
 
 from robot_brain.cortex import FrontalCortex
-from robot_brain.runtime.evals import run_all_evals
+from robot_brain.runtime.evals import run_ablation_eval, run_all_evals, summarize_sessions
 from robot_brain.runtime.orchestrator import BrainOrchestrator
 from robot_brain.runtime.recorder import SessionReplayer
 from robot_brain.schemas.config import BrainConfig
@@ -56,6 +56,23 @@ def _cmd_run(args: argparse.Namespace) -> None:
 
 
 def _cmd_eval(args: argparse.Namespace) -> None:
+    if args.ablation:
+        ablation = run_ablation_eval(
+            Path(args.session) if args.session else None,
+            steps=25 if args.fast else 50,
+        )
+        md = ablation.to_markdown()
+        print(md)
+        if args.json_out:
+            out = Path(args.json_out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(ablation.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        if args.md_out:
+            out = Path(args.md_out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(md + "\n", encoding="utf-8")
+        return
+
     report = run_all_evals(fast=args.fast)
     md = report.to_markdown()
     print(md)
@@ -69,6 +86,11 @@ def _cmd_eval(args: argparse.Namespace) -> None:
         out.write_text(md + "\n", encoding="utf-8")
     if not report.all_passed:
         raise SystemExit(1)
+
+
+def _cmd_report(args: argparse.Namespace) -> None:
+    rep = summarize_sessions([Path(s) for s in args.sessions])
+    print(rep.to_markdown())
 
 
 def _cmd_replay(args: argparse.Namespace) -> None:
@@ -127,13 +149,27 @@ def main(argv: list[str] | None = None) -> None:
     p_run.add_argument("--no-bridge", action="store_true", help="Disable HTTP/WS Face bridge")
     p_run.add_argument("--enable-language", action="store_true", help="Enable local LLM Broca")
 
-    p_eval = sub.add_parser("eval", help="Run the 4 scientific architecture benchmarks")
-    p_eval.add_argument("--fast", action="store_true", help="Faster tick count for quick checks")
+    p_eval = sub.add_parser("eval", help="Run scientific architecture benchmarks & ablations")
+    p_eval.add_argument("--fast", action="store_true", help="Faster step count for quick checks")
+    p_eval.add_argument(
+        "--ablation",
+        action="store_true",
+        help="Run Phase 2A Looped vs. Fixed-Depth & PonderNet ablation",
+    )
+    p_eval.add_argument(
+        "--session",
+        type=str,
+        default=None,
+        help="Optional recorded JSONL capture for real-world desk ablation",
+    )
     p_eval.add_argument("--json-out", type=str, default=None)
     p_eval.add_argument("--md-out", type=str, default=None)
 
     p_rep = sub.add_parser("replay", help="Replay a recorded JSONL session through Cortex")
     p_rep.add_argument("session", type=str)
+
+    p_long = sub.add_parser("report", help="Summarize longitudinal multi-day JSONL captures")
+    p_long.add_argument("sessions", nargs="+", type=str)
 
     args = parser.parse_args(argv)
     if args.cmd == "run":
@@ -142,6 +178,8 @@ def main(argv: list[str] | None = None) -> None:
         _cmd_eval(args)
     elif args.cmd == "replay":
         _cmd_replay(args)
+    elif args.cmd == "report":
+        _cmd_report(args)
 
 
 if __name__ == "__main__":

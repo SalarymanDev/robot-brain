@@ -7,12 +7,21 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from pydantic import BaseModel
 
-from robot_brain.cortex import FrontalCortex
+from robot_brain.cortex import (
+    AdaptiveLoopedTransformer,
+    FixedDepthTransformerBaseline,
+    FrontalCortex,
+    count_parameters,
+)
 from robot_brain.memory import Hippocampus
+from robot_brain.runtime.recorder import SessionReplayer
 from robot_brain.schemas.config import BrainConfig
+from robot_brain.schemas.cortex import CortexTickOutput
 from robot_brain.schemas.memory import Episode
+from robot_brain.schemas.senses import SensoryFrame
 from robot_brain.senses import SyntheticSensorySource
 from robot_brain.sleep import SleepConsolidator
 
@@ -309,3 +318,295 @@ def run_all_evals(*, fast: bool = False) -> EvalReport:
         one_shot_recall=eval_one_shot_recall(num_concepts=20),
         sleep_consolidation=eval_sleep_consolidation(),
     )
+
+
+# ── Phase 2A: Looped vs. Fixed-Depth Ablation & Longitudinal Session Report ──
+
+
+class AblationModelResult(BaseModel):
+    name: str
+    params: int
+    clean_loss: float
+    occluded_loss: float
+    mean_clean_loops: float
+    mean_occluded_loops: float
+    final_delta: float
+
+
+class AblationReport(BaseModel):
+    source: str
+    num_transitions: int
+    latent_dim: int
+    models: list[AblationModelResult]
+
+    def to_markdown(self) -> str:
+        lines = [
+            f"# Phase 2A Ablation Report ({self.source})",
+            "",
+            f"- Transitions: `{self.num_transitions}` · Latent dim: `{self.latent_dim}`",
+            "",
+            "| Model | Params | Clean Loss | Occluded/Noisy Loss | "
+            "Mean K (Clean / Noisy) | Final Δ |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: |",
+        ]
+        for m in self.models:
+            lines.append(
+                f"| **{m.name}** | `{m.params:,}` | `{m.clean_loss:.4f}` | "
+                f"`{m.occluded_loss:.4f}` | `{m.mean_clean_loops:.2f}` / "
+                f"`{m.mean_occluded_loops:.2f}` | `{m.final_delta:.4f}` |"
+            )
+        return "\n".join(lines)
+
+
+def _load_or_build_transitions(
+    session_path: Path | None, *, dim: int, count: int = 96
+) -> tuple[str, torch.Tensor, torch.Tensor]:
+    if session_path is not None and session_path.exists():
+        frames = [
+            val
+            for _, kind, val in SessionReplayer(session_path).iter_typed()
+            if kind == "sensory_frame" and isinstance(val, SensoryFrame)
+        ]
+        if len(frames) >= 4:
+            z0 = torch.tensor([f.unified_latent for f in frames[:-1]], dtype=torch.float32)
+            z1 = torch.tensor([f.unified_latent for f in frames[1:]], dtype=torch.float32)
+            return f"capture:{session_path.name}", z0, z1
+
+    # Synthetic multi-step nonlinear transition benchmark (3-step composed rotation + tanh)
+    rng = np.random.default_rng(2027)
+    w1 = rng.standard_normal((dim, dim)).astype(np.float32) / np.sqrt(dim)
+    w2 = rng.standard_normal((dim, dim)).astype(np.float32) / np.sqrt(dim)
+    xs: list[np.ndarray] = []
+    ys: list[np.ndarray] = []
+    for _ in range(count):
+        v = rng.standard_normal(dim).astype(np.float32)
+        v /= float(np.linalg.norm(v)) + 1e-8
+        h = np.tanh(v @ w1)
+        nxt = np.tanh(h @ w2 + 0.3 * v)
+        nxt /= float(np.linalg.norm(nxt)) + 1e-8
+        xs.append(v)
+        ys.append(nxt)
+    return (
+        "synthetic_nonlinear",
+        torch.tensor(np.stack(xs), dtype=torch.float32),
+        torch.tensor(np.stack(ys), dtype=torch.float32),
+    )
+
+
+def _occlude_batch(
+    z: torch.Tensor, mask_ratio: float = 0.4, noise_std: float = 0.25
+) -> torch.Tensor:
+    g = torch.Generator().manual_seed(99)
+    mask = (torch.rand(z.shape, generator=g) > mask_ratio).float()
+    noisy = z * mask + torch.randn(z.shape, generator=g) * noise_std
+    return F.normalize(noisy, p=2, dim=-1, eps=1e-6)
+
+
+@torch.no_grad()
+def _eval_looped_model(
+    model: AdaptiveLoopedTransformer,
+    z_in: torch.Tensor,
+    z_target: torch.Tensor,
+    *,
+    halting_mode: str,
+    gate_drive: float,
+) -> tuple[float, float, float]:
+    model.eval()
+    target_n = F.normalize(z_target, p=2, dim=-1, eps=1e-6)
+    losses: list[float] = []
+    depths: list[int] = []
+    deltas: list[float] = []
+    for i in range(z_in.shape[0]):
+        seq = torch.stack([z_in[i], z_in[i] * 0.5], dim=0).unsqueeze(0)
+        res = model.forward_loops(
+            seq,
+            gate_drive=gate_drive,
+            halting_mode="pondernet" if halting_mode == "pondernet" else "heuristic",
+        )
+        pred = F.normalize(
+            model.next_state_head(res.refined_slots.mean(dim=1)), p=2, dim=-1, eps=1e-6
+        )
+        loss = float(
+            (1.0 - (pred * target_n[i : i + 1]).sum(dim=-1)).mean().item()
+            + 0.5 * F.mse_loss(pred, target_n[i : i + 1]).item()
+        )
+        losses.append(loss)
+        depths.append(res.loop_depth)
+        deltas.append(res.delta_trace[-1] if res.delta_trace else 0.0)
+    return float(np.mean(losses)), float(np.mean(depths)), float(np.mean(deltas))
+
+
+def run_ablation_eval(
+    session_path: Path | None = None,
+    *,
+    dim: int = 64,
+    steps: int = 40,
+    max_loops: int = 5,
+) -> AblationReport:
+    """Compare Fixed-Depth Baseline vs. Looped (Heuristic) vs. Looped (PonderNet)."""
+    source, z_prev, z_next = _load_or_build_transitions(session_path, dim=dim)
+    actual_dim = int(z_prev.shape[1])
+    split = max(2, int(0.75 * z_prev.shape[0]))
+    tr_x, tr_y = z_prev[:split], z_next[:split]
+    ev_x, ev_y = z_prev[split:], z_next[split:]
+    ev_occ = _occlude_batch(ev_x)
+
+    results: list[AblationModelResult] = []
+
+    # 1) Parameter-matched Fixed-Depth Baseline
+    torch.manual_seed(42)
+    fixed = FixedDepthTransformerBaseline(latent_dim=actual_dim, num_heads=4, ffn_mult=2)
+    opt_f = torch.optim.Adam(fixed.parameters(), lr=5e-3)
+    for _ in range(steps):
+        opt_f.zero_grad()
+        loss = fixed.self_supervised_loss(tr_x, tr_y)
+        loss.backward()  # type: ignore[no-untyped-call]
+        opt_f.step()
+    with torch.no_grad():
+        clean_f = float(fixed.self_supervised_loss(ev_x, ev_y).item())
+        occ_f = float(fixed.self_supervised_loss(ev_occ, ev_y).item())
+    results.append(
+        AblationModelResult(
+            name="FixedDepthBaseline",
+            params=count_parameters(fixed),
+            clean_loss=clean_f,
+            occluded_loss=occ_f,
+            mean_clean_loops=1.0,
+            mean_occluded_loops=1.0,
+            final_delta=0.0,
+        )
+    )
+
+    # 2) Looped Transformer (Heuristic Halting)
+    torch.manual_seed(42)
+    loop_h = AdaptiveLoopedTransformer(
+        latent_dim=actual_dim, num_heads=4, ffn_mult=2, max_loops=max_loops
+    )
+    opt_h = torch.optim.Adam(loop_h.parameters(), lr=5e-3)
+    for s in range(steps):
+        opt_h.zero_grad()
+        k = (s % max_loops) + 1
+        loss = loop_h.self_supervised_loss(tr_x, tr_y, num_loops=k)
+        loss.backward()  # type: ignore[no-untyped-call]
+        opt_h.step()
+    clean_h, k_clean_h, delta_h = _eval_looped_model(
+        loop_h, ev_x, ev_y, halting_mode="heuristic", gate_drive=0.45
+    )
+    occ_h, k_occ_h, _ = _eval_looped_model(
+        loop_h, ev_occ, ev_y, halting_mode="heuristic", gate_drive=0.80
+    )
+    results.append(
+        AblationModelResult(
+            name="Looped (Heuristic)",
+            params=count_parameters(loop_h),
+            clean_loss=clean_h,
+            occluded_loss=occ_h,
+            mean_clean_loops=k_clean_h,
+            mean_occluded_loops=k_occ_h,
+            final_delta=delta_h,
+        )
+    )
+
+    # 3) Looped Transformer (Learned PonderNet Halting)
+    torch.manual_seed(42)
+    loop_p = AdaptiveLoopedTransformer(
+        latent_dim=actual_dim, num_heads=4, ffn_mult=2, max_loops=max_loops
+    )
+    opt_p = torch.optim.Adam(loop_p.parameters(), lr=5e-3)
+    for _ in range(steps):
+        opt_p.zero_grad()
+        loss_p, _, _ = loop_p.pondernet_loss(tr_x, tr_y, max_loops=max_loops)
+        loss_p.backward()  # type: ignore[no-untyped-call]
+        opt_p.step()
+    clean_p, k_clean_p, delta_p = _eval_looped_model(
+        loop_p, ev_x, ev_y, halting_mode="pondernet", gate_drive=0.45
+    )
+    occ_p, k_occ_p, _ = _eval_looped_model(
+        loop_p, ev_occ, ev_y, halting_mode="pondernet", gate_drive=0.80
+    )
+    results.append(
+        AblationModelResult(
+            name="Looped (PonderNet)",
+            params=count_parameters(loop_p),
+            clean_loss=clean_p,
+            occluded_loss=occ_p,
+            mean_clean_loops=k_clean_p,
+            mean_occluded_loops=k_occ_p,
+            final_delta=delta_p,
+        )
+    )
+
+    return AblationReport(
+        source=source,
+        num_transitions=int(z_prev.shape[0]),
+        latent_dim=actual_dim,
+        models=results,
+    )
+
+
+class SessionSummary(BaseModel):
+    path: str
+    ticks: int
+    mean_surprise: float
+    mean_loops: float
+    mean_active_slots: float
+    unique_labels: list[str]
+
+
+class LongitudinalReport(BaseModel):
+    sessions: list[SessionSummary]
+    habituation_delta: float
+
+    def to_markdown(self) -> str:
+        lines = [
+            "# Longitudinal Multi-Day Habituation & Recall Report",
+            "",
+            "| Session | Ticks | Mean Surprise | Mean K | Mean Active Slots | Recalled Labels |",
+            "| :--- | :---: | :---: | :---: | :---: | :--- |",
+        ]
+        for s in self.sessions:
+            lbls = ", ".join(s.unique_labels) if s.unique_labels else "—"
+            lines.append(
+                f"| `{s.path}` | `{s.ticks}` | `{s.mean_surprise:.3f}` | "
+                f"`{s.mean_loops:.2f}` | `{s.mean_active_slots:.1f}` | {lbls} |"
+            )
+        lines.append("")
+        lines.append(
+            f"Habituation delta (last − first mean surprise): `{self.habituation_delta:+.3f}`"
+        )
+        return "\n".join(lines)
+
+
+def summarize_sessions(paths: list[Path]) -> LongitudinalReport:
+    summaries: list[SessionSummary] = []
+    for p in paths:
+        ticks = [
+            val
+            for _, kind, val in SessionReplayer(p).iter_typed()
+            if kind == "cortex_tick" and isinstance(val, CortexTickOutput)
+        ]
+        if not ticks:
+            summaries.append(
+                SessionSummary(
+                    path=p.name,
+                    ticks=0,
+                    mean_surprise=0.0,
+                    mean_loops=0.0,
+                    mean_active_slots=0.0,
+                    unique_labels=[],
+                )
+            )
+            continue
+        labels = sorted({t.recalled_label for t in ticks if t.recalled_label})
+        summaries.append(
+            SessionSummary(
+                path=p.name,
+                ticks=len(ticks),
+                mean_surprise=float(np.mean([t.surprise_norm for t in ticks])),
+                mean_loops=float(np.mean([t.loop_depth for t in ticks])),
+                mean_active_slots=float(np.mean([t.active_slots for t in ticks])),
+                unique_labels=labels,
+            )
+        )
+    delta = summaries[-1].mean_surprise - summaries[0].mean_surprise if len(summaries) >= 2 else 0.0
+    return LongitudinalReport(sessions=summaries, habituation_delta=delta)

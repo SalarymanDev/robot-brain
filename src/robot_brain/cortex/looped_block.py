@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+HaltingMode = Literal["heuristic", "pondernet"]
 
 
 @dataclass
@@ -81,6 +84,7 @@ class AdaptiveLoopedTransformer(nn.Module):
         gate_drive: float = 0.5,
         max_loops: int | None = None,
         allow_early_exit: bool = True,
+        halting_mode: HaltingMode = "heuristic",
     ) -> LoopRunResult:
         """Run K in [1, K_max] internal loops over [slots; context_tokens]."""
         # slots: (B, M, D)
@@ -96,6 +100,7 @@ class AdaptiveLoopedTransformer(nn.Module):
         halt_probs: list[float] = []
         converged = False
         steps_run = 0
+        survival = 1.0
 
         # Scale minimum thinking depth with surprise/gate drive so static scenes exit quickly
         # while novel stimuli actually deliberate for multiple internal steps.
@@ -113,19 +118,26 @@ class AdaptiveLoopedTransformer(nn.Module):
             )
             delta_trace.append(delta)
 
-            p_halt = float(torch.sigmoid(self.halt_head(w_next.mean(dim=1))).mean().item())
-            halt_probs.append(p_halt)
+            lam_k = float(torch.sigmoid(self.halt_head(w_next.mean(dim=1))).mean().item())
+            halt_probs.append(lam_k)
+            survival *= 1.0 - lam_k
 
             x = x_next
             steps_run = k
 
             if allow_early_exit and k >= min_steps:
-                if delta < self.convergence_eps:
-                    converged = True
-                    break
-                if p_halt >= self.halt_threshold and gate_drive < 0.65:
-                    converged = True
-                    break
+                if halting_mode == "pondernet":
+                    cumulative_halt = 1.0 - survival
+                    if cumulative_halt >= self.halt_threshold or delta < self.convergence_eps:
+                        converged = True
+                        break
+                else:
+                    if delta < self.convergence_eps:
+                        converged = True
+                        break
+                    if lam_k >= self.halt_threshold and gate_drive < 0.65:
+                        converged = True
+                        break
 
         return LoopRunResult(
             refined_slots=x[:, :num_slots, :],
@@ -134,6 +146,66 @@ class AdaptiveLoopedTransformer(nn.Module):
             delta_trace=delta_trace,
             halt_probs=halt_probs,
         )
+
+    def pondernet_loss(
+        self,
+        z_prev: torch.Tensor,
+        z_next: torch.Tensor,
+        *,
+        max_loops: int | None = None,
+        prior_lambda: float = 0.35,
+        beta_kl: float = 0.05,
+    ) -> tuple[torch.Tensor, float, float]:
+        """PonderNet step-weighted prediction loss + KL(p || Geometric(prior_lambda))."""
+        k_max = max(1, max_loops if max_loops is not None else self.max_loops)
+        seq = torch.stack([z_prev, z_prev * 0.5], dim=1)
+        target = F.normalize(z_next, p=2, dim=-1, eps=1e-6)
+        bsz = z_prev.shape[0]
+        device = z_prev.device
+
+        x = seq
+        survival = torch.ones(bsz, device=device)
+        step_probs: list[torch.Tensor] = []
+        step_losses: list[torch.Tensor] = []
+        stability_pen = torch.tensor(0.0, device=device)
+
+        for k in range(k_max):
+            x_next = self.step_once(x, seq)
+            if k > 0:
+                stability_pen = stability_pen + F.mse_loss(x_next, x.detach())
+            x = x_next
+
+            pred_k = F.normalize(self.next_state_head(x.mean(dim=1)), p=2, dim=-1, eps=1e-6)
+            loss_k = (1.0 - (pred_k * target).sum(dim=-1)) + 0.5 * ((pred_k - target) ** 2).mean(
+                dim=-1
+            )
+            step_losses.append(loss_k)
+
+            if k == k_max - 1:
+                p_k = survival
+            else:
+                lam_k = (
+                    torch.sigmoid(self.halt_head(x.mean(dim=1))).squeeze(-1).clamp(1e-4, 1.0 - 1e-4)
+                )
+                p_k = survival * lam_k
+                survival = survival * (1.0 - lam_k)
+            step_probs.append(p_k)
+
+        probs = torch.stack(step_probs, dim=1).clamp_min(1e-6)  # (B, K)
+        probs = probs / probs.sum(dim=1, keepdim=True)
+        losses = torch.stack(step_losses, dim=1)  # (B, K)
+        expected_pred_loss = (probs * losses).sum(dim=1).mean()
+
+        # Truncated & normalized Geometric(prior_lambda) prior over 1..K_max
+        ks = torch.arange(k_max, device=device, dtype=torch.float32)
+        prior = prior_lambda * ((1.0 - prior_lambda) ** ks)
+        prior = (prior / prior.sum()).unsqueeze(0).expand_as(probs)
+        kl = (probs * (torch.log(probs) - torch.log(prior.clamp_min(1e-8)))).sum(dim=1).mean()
+
+        step_indices = torch.arange(1, k_max + 1, device=device, dtype=torch.float32).unsqueeze(0)
+        expected_steps = float((probs * step_indices).sum(dim=1).mean().item())
+        total = expected_pred_loss + beta_kl * kl + 0.05 * (stability_pen / max(1, k_max - 1))
+        return total, expected_steps, float(kl.item())
 
     def self_supervised_loss(
         self,

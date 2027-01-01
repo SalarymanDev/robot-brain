@@ -48,6 +48,7 @@ class SleepConsolidator:
         predictor_lr: float = 5e-3,
         loop_lr: float = 1e-3,
         anchor_lambda: float = 1e-2,
+        use_pondernet: bool = True,
         seed: int = 42,
     ) -> None:
         self.cortex = cortex
@@ -58,6 +59,7 @@ class SleepConsolidator:
         self.predictor_lr = predictor_lr
         self.loop_lr = loop_lr
         self.anchor_lambda = anchor_lambda
+        self.use_pondernet = use_pondernet
         self._py_rng = random.Random(seed)
 
     def _to_tensors(
@@ -160,12 +162,15 @@ class SleepConsolidator:
             torch.nn.utils.clip_grad_norm_(self.cortex.predictor.parameters(), 1.0)
             opt_pred.step()
 
-            # Phase B: Looped Frontal Block self-supervised replay + L2 weight anchoring
+            # Phase B: Looped Frontal Block replay (PonderNet learned halting or depth sampling)
             opt_loop.zero_grad()
-            k_depth = self._py_rng.randint(1, self.cortex.config.max_loops)
-            loss_l = self.cortex.looped_block.self_supervised_loss(
-                z_prev, z_next, num_loops=k_depth
-            )
+            if self.use_pondernet:
+                loss_l, _, _ = self.cortex.looped_block.pondernet_loss(z_prev, z_next)
+            else:
+                k_depth = self._py_rng.randint(1, self.cortex.config.max_loops)
+                loss_l = self.cortex.looped_block.self_supervised_loss(
+                    z_prev, z_next, num_loops=k_depth
+                )
             if self.anchor_lambda > 0.0:
                 anchor_pen = torch.tensor(0.0, device=self.cortex.device)
                 for name, p in self.cortex.looped_block.named_parameters():
