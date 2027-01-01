@@ -82,7 +82,7 @@ LOOI accepts **only one BLE central at a time**. To run PyTorch models comfortab
                 └───────────────────────┘
 ```
 
-*(Alternative topology supported by the transport seam: if a future mobile host owns BLE, the Brain Server talks to a remote BLE transport proxy over the LAN without changing any cognitive layer.)*
+*(Alternative topology supported by the transport seam: in Phase 3, the entire awake brain runs natively on the docked iPhone via CoreML/ExecuTorch while the Mac acts solely as an overnight Wi-Fi "Sleep Training Server"—see [on-device-roadmap.md](on-device-roadmap.md).)*
 
 ---
 

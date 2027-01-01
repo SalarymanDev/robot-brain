@@ -9,6 +9,7 @@ A research-oriented, 100% local, brain-inspired multimodal cognitive architectur
 - [**Architecture & Cognitive Design (`docs/architecture.md`)**](docs/architecture.md) — The 4-layer brain architecture: Brainstem reflexes, Sensory Cortex, Frontal Cortex cyclical working-memory loop (predictive-coding surprise gate + multi-slot workspace + adaptive looped transformer), and 3-timescale Complementary Learning Systems (Hippocampus, Basal Ganglia, Sleep Consolidation).
 - [**Affective & Expression System (`docs/expression.md`)**](docs/expression.md) — Truthful affective transparency: mapping live neuromodulator signals (dopamine RPE, surprise, loop depth, curiosity/boredom, startle) to a 60 FPS parametric phone face, procedural audio chirps, and coupled body motion.
 - [**LOOI BLE Protocol & Safety Spec (`docs/looi-ble-protocol.md`)**](docs/looi-ble-protocol.md) — Hardware-verified Bluetooth LE protocol, GATT map, handshake variants, write allowlist, deadman safety rules, and transport seam (adapted from byte-level facts verified in `robot-friend`).
+- [**Phase 2 & Phase 3 On-Device Roadmap (`docs/on-device-roadmap.md`)**](docs/on-device-roadmap.md) — Plan for real-world desk research experiments, native iOS Head client, and graduating to an **untethered iPhone Awake Brain + Laptop Sleep Training Server**.
 
 ## Design Principles
 
