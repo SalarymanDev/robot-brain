@@ -67,11 +67,13 @@ class SurpriseGate:
         self._ema_mean: float | None = None
         self._ema_var: float = 0.04
         self._short_term_z: torch.Tensor | None = None
+        self._background_z: torch.Tensor | None = None
 
     def reset(self) -> None:
         self._ema_mean = None
         self._ema_var = 0.04
         self._short_term_z = None
+        self._background_z = None
 
     def evaluate(
         self,
@@ -89,14 +91,28 @@ class SurpriseGate:
         if self._short_term_z is None:
             adapt_err = min(1.0, model_err)
             self._short_term_z = z_n.clone()
+            self._background_z = z_n.clone()
         else:
-            adapt_err = float(torch.norm(z_n - self._short_term_z, p=2).item())
+            short_err = float(torch.norm(z_n - self._short_term_z, p=2).item())
+            bg_err = (
+                float(torch.norm(z_n - self._background_z, p=2).item())
+                if self._background_z is not None
+                else short_err
+            )
+            adapt_err = min(short_err, bg_err)
             self._short_term_z = F.normalize(
                 (1.0 - self._adapt_alpha) * self._short_term_z + self._adapt_alpha * z_n,
                 p=2,
                 dim=-1,
                 eps=1e-6,
             )
+            if self._background_z is not None:
+                self._background_z = F.normalize(
+                    0.95 * self._background_z + 0.05 * z_n,
+                    p=2,
+                    dim=-1,
+                    eps=1e-6,
+                )
 
         # Effective prediction error is the best of the learned neural world model P_phi and
         # short-term thalamocortical persistence: static scenes habituate immediately, learned
