@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LOOI Robot Brain — Desktop Inspector</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        background: #080c14;
+        color: #dbeafe;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+        font-size: 13px;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 14px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid #1e293b;
+      }
+      header h1 {
+        margin: 0;
+        font-size: 18px;
+        color: #7df9ff;
+      }
+      .badge {
+        display: inline-block;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: #132238;
+        border: 1px solid #2b4c7e;
+        font-size: 12px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: 340px 1fr 310px;
+        gap: 14px;
+      }
+      @media (max-width: 1080px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+      }
+      .card {
+        background: #0f172a;
+        border: 1px solid #1e293b;
+        border-radius: 12px;
+        padding: 12px;
+        margin-bottom: 14px;
+      }
+      .card h2 {
+        margin: 0 0 10px;
+        font-size: 13px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #93c5fd;
+      }
+      #cam-wrap {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 4 / 3;
+        background: #020617;
+        border-radius: 8px;
+        overflow: hidden;
+        border: 1px solid #1e293b;
+      }
+      #cam-img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+      #cam-overlay {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+      .kv {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 6px 10px;
+        font-size: 12px;
+      }
+      .slot-row {
+        display: grid;
+        grid-template-columns: 44px 64px 1fr 48px;
+        align-items: center;
+        gap: 8px;
+        margin: 5px 0;
+        font-size: 12px;
+      }
+      .bar-bg {
+        height: 10px;
+        background: #1e293b;
+        border-radius: 999px;
+        overflow: hidden;
+      }
+      .bar-fill {
+        height: 100%;
+        background: linear-gradient(90deg, #38bdf8, #818cf8);
+      }
+      #spark {
+        width: 100%;
+        height: 110px;
+        background: #020617;
+        border-radius: 8px;
+        border: 1px solid #1e293b;
+      }
+      .btns {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      button {
+        background: #162a45;
+        color: #e0f2fe;
+        border: 1px solid #38bdf8;
+        border-radius: 8px;
+        padding: 7px 11px;
+        cursor: pointer;
+        font-size: 12px;
+      }
+      button:hover {
+        background: #1e3a5f;
+      }
+      .teach-row {
+        display: flex;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      input[type="text"] {
+        flex: 1;
+        background: #020617;
+        color: #f8fafc;
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 6px 10px;
+        font-size: 12px;
+      }
+      .proto-item {
+        display: flex;
+        justify-content: space-between;
+        padding: 5px 0;
+        border-bottom: 1px solid #1e293b;
+        font-size: 12px;
+      }
+      .muted {
+        color: #94a3b8;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>LOOI Robot Brain — Desktop Inspector</h1>
+        <span class="muted">Live cognitive telemetry, working memory &amp; continual learning controls</span>
+      </div>
+      <div>
+        <span id="conn-badge" class="badge">connecting…</span>
+        <a href="./" style="color: #7df9ff; margin-left: 10px; font-size: 12px">Open Face View ↗</a>
+      </div>
+    </header>
+
+    <div class="grid">
+      <div>
+        <div class="card">
+          <h2>Phone Camera &amp; Gaze</h2>
+          <div id="cam-wrap">
+            <img id="cam-img" alt="No phone camera frame yet" />
+            <canvas id="cam-overlay" width="320" height="240"></canvas>
+          </div>
+          <div id="cam-meta" class="muted" style="margin-top: 6px; font-size: 11px">
+            Waiting for docked phone stream…
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>LOOI Hardware &amp; Brainstem</h2>
+          <div id="hw-kv" class="kv"></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <h2>5-Channel Neuromodulators</h2>
+          <canvas id="spark" width="600" height="110"></canvas>
+          <div id="mod-kv" class="kv" style="margin-top: 8px"></div>
+        </div>
+
+        <div class="card">
+          <h2>Frontal Cortex — PFC Working Memory Slots</h2>
+          <div id="cortex-meta" class="muted" style="margin-bottom: 8px"></div>
+          <div id="slots-list"></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <h2>Interactive Research Controls</h2>
+          <div class="btns">
+            <button data-act="pat">Pat (+Dopamine)</button>
+            <button data-act="startle">Startle Test</button>
+            <button data-act="sleep">Trigger Sleep</button>
+            <button data-act="wake">Wake</button>
+            <button data-act="reset_wm">Reset WM</button>
+          </div>
+          <div class="teach-row">
+            <input id="teach-label" type="text" placeholder="Concept label (e.g. red mug)" />
+            <button id="btn-teach">Teach</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Hippocampus (Loop 1 Memory)</h2>
+          <div id="hippo-meta" class="muted" style="margin-bottom: 8px"></div>
+          <div id="proto-list"></div>
+        </div>
+
+        <div class="card">
+          <h2>Sleep &amp; Broca's Area</h2>
+          <div id="extra-meta" class="kv"></div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/inspector.ts"></script>
+  </body>
+</html>

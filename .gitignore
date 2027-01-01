@@ -16,6 +16,7 @@ build/
 *.pth
 captures/
 checkpoints/
+certs/
 web/face/node_modules/
 web/face/dist/
 .DS_Store

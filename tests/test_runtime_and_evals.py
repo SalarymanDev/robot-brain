@@ -58,6 +58,7 @@ async def test_end_to_end_sim_orchestrator_record_and_replay(tmp_path: Path) -> 
         num_slots=6,
         max_loops=4,
         cortex_num_heads=4,
+        device="cpu",
         tick_hz=20.0,
         data_dir=tmp_path / "brain_data",
     )

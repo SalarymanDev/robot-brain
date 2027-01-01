@@ -28,6 +28,10 @@ from robot_brain.schemas.config import BrainConfig
 from robot_brain.schemas.cortex import CortexTickOutput
 from robot_brain.schemas.expression import (
     AudioChunkMessage,
+    InspectorControlMessage,
+    InspectorPrototypeInfo,
+    InspectorSlotInfo,
+    InspectorSnapshotMessage,
     PhoneImuMessage,
     PhoneSensoryMessage,
     UserEventMessage,
@@ -41,10 +45,14 @@ from robot_brain.schemas.senses import (
     VisionObservation,
 )
 from robot_brain.senses import (
+    AudioEncoder,
+    DinoV2VisionEncoder,
     LightweightAudioEncoder,
     LightweightVisionEncoder,
+    SileroWhisperAudioEncoder,
     SyntheticSensorySource,
     UnifiedLatentProjector,
+    VisionEncoder,
     build_somatosensory_observation,
     decode_jpeg_to_rgb,
 )
@@ -88,7 +96,8 @@ class BrainOrchestrator:
             safety=SafetySupervisor(cliff_recovery_ms=self.config.cliff_recovery_ms),
             tick_hz=self.config.brainstem_hz,
         )
-        self.cortex = FrontalCortex(self.config, device="cpu")
+        cortex_device = None if self.config.device == "auto" else self.config.device
+        self.cortex = FrontalCortex(self.config, device=cortex_device)
         self.hippocampus = Hippocampus(
             self.config.data_dir / "hippocampus.sqlite",
             write_surprise_threshold=self.config.hippocampus_write_surprise,
@@ -110,8 +119,16 @@ class BrainOrchestrator:
             self.consolidator, idle_threshold_s=self.config.sleep_idle_seconds
         )
 
-        self.vision_encoder = LightweightVisionEncoder()
-        self.audio_encoder = LightweightAudioEncoder()
+        self.vision_encoder: VisionEncoder = (
+            DinoV2VisionEncoder(device=cortex_device)
+            if self.config.vision_backend == "dinov2"
+            else LightweightVisionEncoder()
+        )
+        self.audio_encoder: AudioEncoder = (
+            SileroWhisperAudioEncoder()
+            if self.config.audio_backend == "whisper"
+            else LightweightAudioEncoder()
+        )
         self.projector = UnifiedLatentProjector(latent_dim=self.config.latent_dim)
         self.synthetic = SyntheticSensorySource(latent_dim=self.config.latent_dim)
 
@@ -120,6 +137,7 @@ class BrainOrchestrator:
             static_dir=static_face_dir if static_face_dir is not None else default_dist
         )
         self.bridge.on_sensory_message(self._handle_phone_message)
+        self.bridge.on_inspector_control(self._handle_inspector_control)
 
         self.broca: LocalBrocaClient | None = broca_client
         if self.broca is None and self.config.enable_language:
@@ -132,6 +150,7 @@ class BrainOrchestrator:
         self.recorder = SessionRecorder(record_path) if record_path is not None else None
 
         self._latest_vision: VisionObservation | None = None
+        self._latest_jpeg_b64: str | None = None
         self._latest_audio: AudioObservation | None = None
         self._latest_imu: PhoneImuReading | None = None
         self._pending_external_reward: float = 0.0
@@ -158,6 +177,7 @@ class BrainOrchestrator:
 
     def _handle_phone_message(self, msg: PhoneSensoryMessage) -> None:
         if isinstance(msg, VisionFrameMessage):
+            self._latest_jpeg_b64 = msg.jpeg_b64
             try:
                 rgb = decode_jpeg_to_rgb(base64.b64decode(msg.jpeg_b64))
                 self._latest_vision = self.vision_encoder.encode_rgb(rgb)
@@ -184,6 +204,25 @@ class BrainOrchestrator:
                     self.sleep_manager.start_sleep()
             elif msg.event == "wake" and self.sleep_manager.is_sleeping:
                 asyncio.create_task(self.sleep_manager.wake())
+
+    def _handle_inspector_control(self, cmd: InspectorControlMessage) -> None:
+        self.sleep_manager.note_activity()
+        if cmd.action == "pat":
+            self._pending_external_reward += 0.85
+        elif cmd.action == "teach_label" and cmd.payload:
+            self._pending_teach_labels.append(cmd.payload.strip())
+        elif cmd.action == "sleep":
+            if not self.sleep_manager.is_sleeping:
+                self.brainstem.set_intent(EnterSleepIntent())
+                self.sleep_manager.start_sleep()
+        elif cmd.action == "wake":
+            if self.sleep_manager.is_sleeping:
+                asyncio.create_task(self.sleep_manager.wake())
+            self.brainstem.set_intent(WakeIntent())
+        elif cmd.action == "startle":
+            self.brainstem.trigger_startle()
+        elif cmd.action == "reset_wm":
+            self.cortex.reset_state()
 
     def _build_sensory_frame(self, ts_ms: int) -> SensoryFrame:
         if self._latest_vision is not None or self._latest_audio is not None:
@@ -349,6 +388,62 @@ class BrainOrchestrator:
         )
         await self.bridge.broadcast_face(face_msg)
 
+        # Push rich diagnostic snapshot to Desktop Brain Inspector (/inspector)
+        sensors = self.robot.state.sensors
+        sleep_rep = self.sleep_manager.last_report
+        sleep_summary = (
+            f"steps={sleep_rep.steps_run} promoted={sleep_rep.promoted} "
+            f"recent_loss={sleep_rep.pre_recent_loss:.3f}->{sleep_rep.post_recent_loss:.3f}"
+            if sleep_rep is not None
+            else None
+        )
+        snapshot = InspectorSnapshotMessage(
+            ts_ms=now_ms,
+            tick=cortex_out.tick,
+            face=face_msg,
+            surprise_raw=cortex_out.surprise_raw,
+            surprise_norm=cortex_out.surprise_norm,
+            input_gate=cortex_out.input_gate,
+            converged=cortex_out.converged,
+            action_kind=selection.intent.kind,
+            reward_total=reward.total,
+            reward_rpe=reward.rpe,
+            slots=[
+                InspectorSlotInfo(
+                    slot_id=s.slot_id,
+                    modality=s.modality,
+                    salience=s.salience,
+                    age_ticks=s.age_ticks,
+                    pinned=s.pinned,
+                    label=s.label,
+                )
+                for s in cortex_out.workspace_state.slots
+            ],
+            episode_count=self.hippocampus.store.episode_count,
+            prototypes=[
+                InspectorPrototypeInfo(
+                    prototype_id=p.prototype_id,
+                    label=p.label,
+                    observation_count=p.observation_count,
+                    confidence=p.confidence,
+                )
+                for p in self.hippocampus.store.all_prototypes()
+            ],
+            latest_jpeg_b64=self._latest_jpeg_b64,
+            robot_connection=self.robot.state.connection,
+            battery_percent=sensors.battery_percent,
+            external_power=sensors.external_power,
+            head_position=sensors.head_position,
+            floor_all_ok=(sensors.floor.all_floor if sensors.floor is not None else None),
+            proximity_level=(sensors.proximity.level if sensors.proximity is not None else None),
+            touch_left=sensors.touch.left,
+            touch_right=sensors.touch.right,
+            head_clients=self.bridge.client_count,
+            last_utterance=self._last_utterance,
+            last_sleep_summary=sleep_summary,
+        )
+        await self.bridge.broadcast_inspector(snapshot)
+
         if self.recorder is not None:
             self.recorder.write("sensory_frame", frame, ts_ms=now_ms)
             self.recorder.write("cortex_tick", cortex_out, ts_ms=now_ms)
@@ -407,6 +502,16 @@ class BrainOrchestrator:
                     self.bridge,
                     host=self.config.bridge_host,
                     port=self.config.bridge_port,
+                    ssl_certfile=(
+                        str(self.config.ssl_certfile)
+                        if self.config.ssl_certfile is not None
+                        else None
+                    ),
+                    ssl_keyfile=(
+                        str(self.config.ssl_keyfile)
+                        if self.config.ssl_keyfile is not None
+                        else None
+                    ),
                 )
             )
 

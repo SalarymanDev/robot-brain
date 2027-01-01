@@ -42,6 +42,48 @@ robot-brain/
 └─ tests/                    # Unit, protocol fixture, stability & continual-learning benchmarks
 ```
 
+## Quick Start
+
+### 1. Run in Simulation (no hardware needed)
+
+```bash
+uv sync --extra all --extra dev
+cd web/face && pnpm install && pnpm build && cd ../..
+
+uv run robot-brain run --sim
+```
+
+- **Phone Face PWA:** `http://localhost:8000/` (add `?debug=1` for interactive neuromodulator sliders)
+- **Desktop Brain Inspector:** `http://localhost:8000/inspector` (camera feed + gaze crosshair, 12 PFC slots, hippocampal memory, Pat/Teach/Sleep controls)
+- **Scientific Benchmarks:** `uv run robot-brain eval`
+
+### 2. Run on Your Physical LOOI + Docked iPhone/Android
+
+Mobile browsers require **HTTPS** for camera, microphone, and IMU access over a LAN IP. Generate a locally trusted cert once:
+
+```bash
+chmod +x scripts/setup-local-https.sh
+./scripts/setup-local-https.sh
+```
+
+Then start Robot Brain with BLE (force-quit the official LOOI app first):
+
+```bash
+uv run robot-brain run --ble \
+  --ssl-certfile certs/lan-cert.pem \
+  --ssl-keyfile certs/lan-key.pem \
+  --record captures/day1.jsonl
+```
+
+Open the printed `https://<your-mac-ip>:8000/` URL on your docked phone, tap **"Tap to enable Eyes, Ears & Sound"** (optionally **Share → Add to Home Screen** for fullscreen landscape PWA mode), and open `https://localhost:8000/inspector` on your Mac.
+
+To enable real local open-weight perception models (`DINOv2-small` on Apple Silicon MPS + `Whisper-tiny`):
+
+```bash
+uv sync --extra all --extra vision-ml --extra audio-ml
+uv run robot-brain run --ble --vision dinov2 --audio whisper --device mps
+```
+
 ## Roadmap
 
 See the [GitHub Issues](https://github.com/SalarymanDev/robot-brain/issues) for the sequenced implementation plan—from repository foundation and clean-room BLE/simulator setup through the cyclical frontal loop, three learning loops, parametric face PWA, and research evaluation harness.

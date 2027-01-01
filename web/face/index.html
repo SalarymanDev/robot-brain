@@ -108,11 +108,30 @@
         padding: 4px 8px;
         font-size: 12px;
       }
+      #start-pill {
+        position: fixed;
+        bottom: 18px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: rgba(12, 22, 38, 0.9);
+        border: 1px solid rgba(125, 249, 255, 0.45);
+        color: #d8f6ff;
+        border-radius: 999px;
+        padding: 10px 18px;
+        font-size: 13px;
+        z-index: 25;
+        cursor: pointer;
+        backdrop-filter: blur(8px);
+      }
+      #start-pill.hidden {
+        display: none;
+      }
     </style>
   </head>
   <body>
     <canvas id="face-canvas"></canvas>
     <div id="hud-hotspot" title="Tap to toggle Research Oscilloscope HUD"></div>
+    <button id="start-pill">Tap to enable Eyes, Ears &amp; Sound</button>
     <div id="hud" class="hidden"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

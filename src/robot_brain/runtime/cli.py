@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import socket
 from pathlib import Path
 
 from robot_brain.cortex import FrontalCortex
@@ -14,12 +15,37 @@ from robot_brain.schemas.config import BrainConfig
 from robot_brain.schemas.senses import SensoryFrame
 
 
+def _guess_lan_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            return str(s.getsockname()[0])
+    except Exception:
+        return "127.0.0.1"
+
+
 def _cmd_run(args: argparse.Namespace) -> None:
     cfg = BrainConfig(
         bridge_port=args.port,
         enable_language=args.enable_language,
+        vision_backend=args.vision,
+        audio_backend=args.audio,
+        device=args.device,
+        ssl_certfile=Path(args.ssl_certfile) if args.ssl_certfile else None,
+        ssl_keyfile=Path(args.ssl_keyfile) if args.ssl_keyfile else None,
         data_dir=Path(args.data_dir) if args.data_dir else BrainConfig().data_dir,
     )
+    if not args.no_bridge:
+        scheme = "https" if (cfg.ssl_certfile and cfg.ssl_keyfile) else "http"
+        lan_ip = _guess_lan_ip()
+        mode_str = "BLE" if args.ble else "SIM"
+        print(
+            f"Robot Brain starting ({mode_str}, vision={cfg.vision_backend}, "
+            f"audio={cfg.audio_backend}, device={cfg.device})"
+        )
+        print(f"  Docked Phone Face PWA:  {scheme}://{lan_ip}:{cfg.bridge_port}/")
+        print(f"  Desktop Brain Inspector: {scheme}://localhost:{cfg.bridge_port}/inspector")
+        print(f"  Standalone Face Debug:   {scheme}://localhost:{cfg.bridge_port}/?debug=1")
     orch = BrainOrchestrator(
         cfg,
         sim=not args.ble,
@@ -77,6 +103,26 @@ def main(argv: list[str] | None = None) -> None:
     p_run.add_argument("--duration", type=float, default=None, help="Stop after N seconds")
     p_run.add_argument("--record", type=str, default=None, help="Record JSONL session to path")
     p_run.add_argument("--port", type=int, default=8000, help="Face PWA WebSocket port")
+    p_run.add_argument(
+        "--vision",
+        choices=["lightweight", "dinov2"],
+        default="lightweight",
+        help="Local vision encoder backend",
+    )
+    p_run.add_argument(
+        "--audio",
+        choices=["lightweight", "whisper"],
+        default="lightweight",
+        help="Local audio encoder backend",
+    )
+    p_run.add_argument(
+        "--device",
+        choices=["auto", "mps", "cuda", "cpu"],
+        default="auto",
+        help="PyTorch compute device",
+    )
+    p_run.add_argument("--ssl-certfile", type=str, default=None, help="TLS cert for phone HTTPS")
+    p_run.add_argument("--ssl-keyfile", type=str, default=None, help="TLS key for phone HTTPS")
     p_run.add_argument("--data-dir", type=str, default=None, help="Local memory/checkpoint dir")
     p_run.add_argument("--no-bridge", action="store_true", help="Disable HTTP/WS Face bridge")
     p_run.add_argument("--enable-language", action="store_true", help="Enable local LLM Broca")

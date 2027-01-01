@@ -84,3 +84,58 @@ PhoneSensoryMessage = Annotated[
     VisionFrameMessage | AudioChunkMessage | PhoneImuMessage | UserEventMessage,
     Field(discriminator="type"),
 ]
+
+
+class InspectorSlotInfo(BaseModel):
+    slot_id: int
+    modality: str
+    salience: float
+    age_ticks: int
+    pinned: bool
+    label: str | None = None
+
+
+class InspectorPrototypeInfo(BaseModel):
+    prototype_id: str
+    label: str
+    observation_count: int
+    confidence: float
+
+
+class InspectorSnapshotMessage(BaseModel):
+    """Brain -> Desktop Inspector live diagnostic telemetry packet."""
+
+    type: Literal["inspector_snapshot"] = "inspector_snapshot"
+    ts_ms: int = Field(ge=0)
+    tick: int = Field(ge=0)
+    face: FaceStateMessage
+    surprise_raw: float = 0.0
+    surprise_norm: float = 0.0
+    input_gate: float = 0.0
+    converged: bool = False
+    action_kind: str = "idle"
+    reward_total: float = 0.0
+    reward_rpe: float = 0.0
+    slots: list[InspectorSlotInfo] = Field(default_factory=list)
+    episode_count: int = 0
+    prototypes: list[InspectorPrototypeInfo] = Field(default_factory=list)
+    latest_jpeg_b64: str | None = None
+    robot_connection: str = "idle"
+    battery_percent: int | None = None
+    external_power: bool | None = None
+    head_position: float | None = None
+    floor_all_ok: bool | None = None
+    proximity_level: int | None = None
+    touch_left: bool = False
+    touch_right: bool = False
+    head_clients: int = 0
+    last_utterance: str | None = None
+    last_sleep_summary: str | None = None
+
+
+class InspectorControlMessage(BaseModel):
+    """Desktop Inspector -> Brain interactive research command."""
+
+    type: Literal["inspector_control"] = "inspector_control"
+    action: Literal["pat", "teach_label", "sleep", "wake", "startle", "reset_wm"]
+    payload: str | None = None

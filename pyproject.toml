@@ -29,6 +29,12 @@ bridge = [
 senses = [
     "pillow>=10.0",
 ]
+vision-ml = [
+    "transformers>=4.46",
+]
+audio-ml = [
+    "faster-whisper>=1.0",
+]
 all = [
     "robot-brain[ml,ble,bridge,senses]",
 ]

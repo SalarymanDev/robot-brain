@@ -80,19 +80,32 @@ export class PhoneSensesBridge {
     src.connect(proc);
     proc.connect(audioCtx.destination);
 
-    // Optional phone IMU jolt detection
-    this.imuHandler = (ev: DeviceMotionEvent) => {
-      const a = ev.accelerationIncludingGravity;
-      if (!a || a.x == null || a.y == null || a.z == null) return;
-      const gMag = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z) / 9.81;
-      const jolt = Math.max(0, Math.min(1, Math.abs(gMag - 1.0) / 1.5));
-      send({
-        type: "phone_imu",
-        ts_ms: Date.now(),
-        imu: { accel_mag: gMag, jolt, pitch_deg: 0, roll_deg: 0 },
-      });
+    // Optional phone IMU jolt detection (handles iOS 13+ permission prompt inside user gesture)
+    const dm = DeviceMotionEvent as unknown as {
+      requestPermission?: () => Promise<"granted" | "denied">;
     };
-    window.addEventListener("devicemotion", this.imuHandler);
+    let imuAllowed = true;
+    if (typeof dm?.requestPermission === "function") {
+      try {
+        imuAllowed = (await dm.requestPermission()) === "granted";
+      } catch {
+        imuAllowed = false;
+      }
+    }
+    if (imuAllowed) {
+      this.imuHandler = (ev: DeviceMotionEvent) => {
+        const a = ev.accelerationIncludingGravity;
+        if (!a || a.x == null || a.y == null || a.z == null) return;
+        const gMag = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z) / 9.81;
+        const jolt = Math.max(0, Math.min(1, Math.abs(gMag - 1.0) / 1.5));
+        send({
+          type: "phone_imu",
+          ts_ms: Date.now(),
+          imu: { accel_mag: gMag, jolt, pitch_deg: 0, roll_deg: 0 },
+        });
+      };
+      window.addEventListener("devicemotion", this.imuHandler);
+    }
     this.active = true;
   }
 

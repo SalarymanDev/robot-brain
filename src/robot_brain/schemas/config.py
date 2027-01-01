@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -20,6 +21,11 @@ class BrainConfig(BaseModel):
     convergence_eps: float = Field(default=1e-2, ge=0.0)
     surprise_gate_threshold: float = Field(default=0.35, ge=0.0, le=1.0)
     surprise_gate_slope: float = Field(default=6.0, gt=0.0)
+
+    # Perception & compute backend
+    vision_backend: Literal["lightweight", "dinov2"] = "lightweight"
+    audio_backend: Literal["lightweight", "whisper"] = "lightweight"
+    device: Literal["auto", "mps", "cuda", "cpu"] = "auto"
 
     # Loop timing
     tick_hz: float = Field(default=3.0, gt=0.0)
@@ -49,6 +55,8 @@ class BrainConfig(BaseModel):
     data_dir: Path = Field(default_factory=lambda: Path.home() / ".local" / "share" / "robot-brain")
     bridge_host: str = "0.0.0.0"
     bridge_port: int = Field(default=8000, ge=1, le=65535)
+    ssl_certfile: Path | None = None
+    ssl_keyfile: Path | None = None
 
     # Optional local-only Broca's area LLM
     enable_language: bool = False

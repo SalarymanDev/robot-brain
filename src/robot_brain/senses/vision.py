@@ -57,6 +57,30 @@ class SalienceTracker:
         return GazeTarget(x=norm_x, y=norm_y, confidence=confidence), motion_energy, brightness
 
 
+def detect_face_heuristic(rgb: NDArray[np.uint8]) -> tuple[bool, GazeTarget | None]:
+    """Fast zero-dependency skin-tone cluster detector (YCbCr bounds) for social presence."""
+    if rgb.ndim != 3 or rgb.shape[2] < 3 or rgb.size == 0:
+        return False, None
+    r = rgb[:, :, 0].astype(np.float32)
+    g = rgb[:, :, 1].astype(np.float32)
+    b = rgb[:, :, 2].astype(np.float32)
+    cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
+    cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
+    y = 0.299 * r + 0.587 * g + 0.114 * b
+    mask = (y > 60.0) & (cb >= 77.0) & (cb <= 127.0) & (cr >= 133.0) & (cr <= 173.0)
+    frac = float(mask.mean())
+    if frac < 0.04 or frac > 0.70:
+        return False, None
+    h, w = mask.shape
+    ys, xs = np.indices((h, w), dtype=np.float32)
+    count = float(mask.sum())
+    cx = float((xs * mask).sum() / count)
+    cy = float((ys * mask).sum() / count)
+    nx = float(np.clip((cx / max(1, w - 1)) * 2.0 - 1.0, -1.0, 1.0))
+    ny = float(np.clip((cy / max(1, h - 1)) * 2.0 - 1.0, -1.0, 1.0))
+    return True, GazeTarget(x=nx, y=ny, confidence=min(1.0, frac * 4.0))
+
+
 class LightweightVisionEncoder:
     """Zero-download, fast CPU spatial/color descriptor for offline testing and low-power mode."""
 
@@ -71,6 +95,9 @@ class LightweightVisionEncoder:
 
     def encode_rgb(self, rgb: NDArray[np.uint8]) -> VisionObservation:
         gaze, motion, brightness = self._salience.update(rgb)
+        has_face, face_gaze = detect_face_heuristic(rgb)
+        if gaze is None and face_gaze is not None:
+            gaze = face_gaze
         h, w, _ = rgb.shape
         gh = max(1, h // self._grid)
         gw = max(1, w // self._grid)
@@ -94,7 +121,7 @@ class LightweightVisionEncoder:
             gaze_target=gaze,
             motion_energy=motion,
             brightness=brightness,
-            has_face=False,
+            has_face=has_face,
         )
 
 
@@ -138,6 +165,9 @@ class DinoV2VisionEncoder:
 
         self._ensure_loaded()
         gaze, motion, brightness = self._salience.update(rgb)
+        has_face, face_gaze = detect_face_heuristic(rgb)
+        if gaze is None and face_gaze is not None:
+            gaze = face_gaze
         image = Image.fromarray(rgb)
         inputs = self._processor(images=image, return_tensors="pt")
         inputs = {k: v.to(self._device) for k, v in inputs.items()}
@@ -152,5 +182,5 @@ class DinoV2VisionEncoder:
             gaze_target=gaze,
             motion_energy=motion,
             brightness=brightness,
-            has_face=False,
+            has_face=has_face,
         )

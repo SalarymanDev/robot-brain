@@ -16,6 +16,7 @@ const canvas = document.getElementById("face-canvas") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d")!;
 const hudEl = document.getElementById("hud") as HTMLDivElement;
 const hotspot = document.getElementById("hud-hotspot") as HTMLDivElement;
+const startPill = document.getElementById("start-pill") as HTMLButtonElement;
 
 const params = new URLSearchParams(window.location.search);
 let debugMode = params.get("debug") === "1";
@@ -255,7 +256,22 @@ if ("wakeLock" in navigator) {
 }
 
 buildHud();
-if (debugMode) hudEl.classList.remove("hidden");
+if (debugMode) {
+  hudEl.classList.remove("hidden");
+  startPill.classList.add("hidden");
+}
+startPill.addEventListener("click", async () => {
+  synth.unlock();
+  try {
+    await senses.start(sendWs, 3);
+    startPill.classList.add("hidden");
+    const btn = hudEl.querySelector("#btn-senses") as HTMLButtonElement | null;
+    if (btn) btn.textContent = "Stop Eyes & Ears";
+  } catch (err) {
+    startPill.textContent = `Camera/Mic unavailable (${(err as Error).message}) — tap to hide`;
+    startPill.onclick = () => startPill.classList.add("hidden");
+  }
+});
 connectWs();
 
 let lastTs = performance.now();

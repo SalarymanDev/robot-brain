@@ -9,6 +9,8 @@ from fastapi.testclient import TestClient
 from robot_brain.bridge import BrainBridge
 from robot_brain.schemas.expression import (
     FaceStateMessage,
+    InspectorControlMessage,
+    InspectorSnapshotMessage,
     PhoneSensoryMessage,
     UserEventMessage,
     VisionFrameMessage,
@@ -57,3 +59,34 @@ def test_bridge_health_state_and_websocket_roundtrip() -> None:
     state_resp = client.get("/api/state")
     assert state_resp.status_code == 200
     assert state_resp.json()["mode"] == "thinking"
+
+
+def test_inspector_websocket_and_control_api() -> None:
+    bridge = BrainBridge()
+    controls: list[InspectorControlMessage] = []
+    bridge.on_inspector_control(lambda c: controls.append(c))
+
+    client = TestClient(bridge.app)
+    with client.websocket_connect("/ws/inspector") as ws:
+        initial = InspectorSnapshotMessage.model_validate_json(ws.receive_text())
+        assert initial.type == "inspector_snapshot"
+
+        ws.send_text(
+            InspectorControlMessage(action="teach_label", payload="blue mug").model_dump_json()
+        )
+        snap = InspectorSnapshotMessage(
+            ts_ms=300,
+            tick=7,
+            face=FaceStateMessage(ts_ms=300, mode="thinking"),
+            episode_count=12,
+        )
+        asyncio.run(bridge.broadcast_inspector(snap))
+        got = InspectorSnapshotMessage.model_validate_json(ws.receive_text())
+        assert got.tick == 7
+        assert got.episode_count == 12
+
+    resp = client.post("/api/control", json={"type": "inspector_control", "action": "pat"})
+    assert resp.status_code == 200
+    assert len(controls) == 2
+    assert controls[0].action == "teach_label"
+    assert controls[1].action == "pat"
