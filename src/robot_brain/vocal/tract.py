@@ -29,11 +29,11 @@ class VocalAnatomy:
     f2_max_hz: float = 2950.0
     f3_min_hz: float = 2800.0
     f3_max_hz: float = 3800.0
-    bw1_hz: float = 110.0
-    bw2_hz: float = 160.0
-    bw3_hz: float = 240.0
-    glottal_rolloff: float = 1.35
-    inertia_ms: float = 70.0
+    bw1_hz: float = 65.0
+    bw2_hz: float = 95.0
+    bw3_hz: float = 145.0
+    glottal_rolloff: float = 1.85
+    inertia_ms: float = 45.0
 
 
 class MuscleInertiaFilter(nn.Module):
@@ -172,28 +172,30 @@ class DifferentiableVocalTract(nn.Module):
         nyquist_mask = (f_h < 0.46 * a.sample_rate).float()
 
         glottal = (1.0 / (h**a.glottal_rolloff)) * nyquist_mask
-        g1 = 1.0 / torch.sqrt(((f_h - f1_s.unsqueeze(1)) / a.bw1_hz) ** 2 + 1.0)
-        g2 = 1.0 / torch.sqrt(((f_h - f2_s.unsqueeze(1)) / a.bw2_hz) ** 2 + 1.0)
-        g3 = 1.0 / torch.sqrt(((f_h - f3_s.unsqueeze(1)) / a.bw3_hz) ** 2 + 1.0)
+        # Sharper vocal-tract formant resonances (no flat buzz floor!) so vowels are distinct
+        g1 = 1.0 / (((f_h - f1_s.unsqueeze(1)) / a.bw1_hz) ** 2 + 1.0)
+        g2 = 1.0 / (((f_h - f2_s.unsqueeze(1)) / a.bw2_hz) ** 2 + 1.0)
+        g3 = 1.0 / (((f_h - f3_s.unsqueeze(1)) / a.bw3_hz) ** 2 + 1.0)
 
-        amps = glottal * (0.18 + 1.0 * g1 + 0.85 * g2 + 0.45 * g3)
+        # Combine resonant peaks with gentle fundamental body warmth (h == 1)
+        body = (h == 1).float() * 0.35
+        amps = glottal * (body + 1.35 * g1 + 1.15 * g2 + 0.55 * g3)
         voiced = (amps * torch.sin(base_phase.unsqueeze(1) * h)).sum(dim=1)
-        voiced = voiced * (voicing_s**1.3) * 0.42
+        voiced = voiced * (voicing_s**1.5) * 0.55
 
-        # Soft shaped breath / consonant frication bursts
+        # Soft shaped breath / consonant frication bursts (for s/sh/h/t/p consonant color)
         if deterministic_noise:
             gen = torch.Generator(device="cpu").manual_seed(1337)
             raw_noise = torch.randn(bsz, n_samples, generator=gen).to(device)
         else:
             raw_noise = torch.randn(bsz, n_samples, device=device)
 
-        # Band-limit noise smoothly via high-pass diff + formant-guided carrier modulation
         hp_noise = raw_noise - F.avg_pool1d(
             F.pad(raw_noise.unsqueeze(1), (2, 2), mode="reflect"), kernel_size=5, stride=1
         ).squeeze(1)
         t_sec = torch.arange(n_samples, device=device, dtype=torch.float32) / float(a.sample_rate)
         fricative_env = torch.sin(2.0 * math.pi * f2_s * t_sec.unsqueeze(0))
-        breath_sig = (0.65 * hp_noise + 0.35 * hp_noise * fricative_env) * (breath_s**1.4) * 0.14
+        breath_sig = (0.55 * hp_noise + 0.45 * hp_noise * fricative_env) * (breath_s**1.5) * 0.18
 
         audio = voiced + breath_sig
 
