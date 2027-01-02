@@ -235,6 +235,7 @@ class VocalLearner:
         *,
         steps: int = 100,
         vtln_warp_override: float | None = None,
+        auto_vtln: bool = True,
     ) -> VocalTrainingReport:
         """Optimize VocalMotorNet to imitate stored local speech targets in LOOI's own voice."""
         targets = store.list_targets()
@@ -265,19 +266,24 @@ class VocalLearner:
 
         neutral_m = _mod_tensor(None, device).unsqueeze(0)
 
+        def _target_warp(t: VocalTarget) -> float | None:
+            if vtln_warp_override is not None:
+                return vtln_warp_override
+            return None if auto_vtln else t.vtln_warp
+
         def eval_all() -> tuple[float, dict[str, float]]:
-            per_lbl: dict[str, float] = {}
+            per_lbl_sum: dict[str, float] = {}
+            per_lbl_cnt: dict[str, int] = {}
             total_val = 0.0
             with torch.no_grad():
                 for t, c_vec, wav, n_frames, t_f0, t_v in loaded:
                     muscles = self.motor_net(c_vec, neutral_m, n_frames)
                     synth, params = self.tract(muscles, deterministic_noise=True)
-                    warp = vtln_warp_override if vtln_warp_override is not None else t.vtln_warp
                     loss, _ = vocal_imitation_loss(
                         synth,
                         wav,
                         sample_rate=anat.sample_rate,
-                        target_vtln_warp=warp,
+                        target_vtln_warp=_target_warp(t),
                         synth_params=params,
                         target_f0_hz=t_f0,
                         target_voicing=t_v,
@@ -286,8 +292,10 @@ class VocalLearner:
                         frame_hop=hop,
                     )
                     val = float(loss.item())
-                    per_lbl[t.label] = val
+                    per_lbl_sum[t.label] = per_lbl_sum.get(t.label, 0.0) + val
+                    per_lbl_cnt[t.label] = per_lbl_cnt.get(t.label, 0) + 1
                     total_val += val
+            per_lbl = {k: per_lbl_sum[k] / per_lbl_cnt[k] for k in per_lbl_sum}
             return total_val / len(loaded), per_lbl
 
         initial_loss, _ = eval_all()
@@ -305,12 +313,11 @@ class VocalLearner:
                 synth, params = self.tract(
                     muscles, deterministic_noise=True, detach_f0_in_synth=True
                 )
-                warp = vtln_warp_override if vtln_warp_override is not None else t.vtln_warp
                 loss, _ = vocal_imitation_loss(
                     synth,
                     wav,
                     sample_rate=anat.sample_rate,
-                    target_vtln_warp=warp,
+                    target_vtln_warp=_target_warp(t),
                     synth_params=params,
                     target_f0_hz=t_f0,
                     target_voicing=t_v,
@@ -318,9 +325,11 @@ class VocalLearner:
                     anatomy_f0_max_hz=anat.f0_max_hz,
                     frame_hop=hop,
                 )
-                # Light effort regularizer (keep consonants crisp, vowels smooth!)
+                # Keep glottal tilt anchored near LOOI's natural anatomy timbre so different
+                # human teachers can't pull LOOI's static voice color around!
+                tilt_anchor = ((muscles[:, :, 7] - 0.5) ** 2).mean() * 0.20
                 effort = ((muscles[:, 1:, :6] - muscles[:, :-1, :6]) ** 2).mean() * 0.04
-                batch_loss = batch_loss + t.dopamine_weight * (loss + effort)
+                batch_loss = batch_loss + t.dopamine_weight * (loss + effort + tilt_anchor)
             batch_loss = batch_loss / float(len(loaded))
             batch_loss.backward()  # type: ignore[no-untyped-call]
             torch.nn.utils.clip_grad_norm_(self.motor_net.parameters(), 1.0)

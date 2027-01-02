@@ -170,9 +170,7 @@ def _cmd_vocal(args: argparse.Namespace) -> None:
             before = learner.synthesize_label(t.label, babble_std=0.20, seed=7)
             save_wav(out_dir / f"{t.label}_before.wav", before)
 
-        report = learner.train_on_store(
-            store, steps=args.steps, vtln_warp_override=anatomy.vtln_warp
-        )
+        report = learner.train_on_store(store, steps=args.steps, auto_vtln=True)
         learner.save_checkpoint(ckpt_path)
         print(
             f"Vocal training complete ({report.steps} steps, {report.num_targets} targets): "

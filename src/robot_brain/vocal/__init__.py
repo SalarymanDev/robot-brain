@@ -2,6 +2,7 @@
 
 from robot_brain.vocal.audio_io import load_wav, play_wav, record_mic_wav, save_wav
 from robot_brain.vocal.features import (
+    estimate_auto_vtln_warp,
     extract_pitch_and_voicing,
     extract_relative_features,
     vocal_imitation_loss,
@@ -35,6 +36,7 @@ __all__ = [
     "VocalTargetStore",
     "VocalTrainingReport",
     "deterministic_concept_vec",
+    "estimate_auto_vtln_warp",
     "extract_pitch_and_voicing",
     "extract_relative_features",
     "load_wav",

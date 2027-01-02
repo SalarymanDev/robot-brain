@@ -15,9 +15,11 @@ from robot_brain.vocal import (
     VocalAnatomy,
     VocalLearner,
     VocalTargetStore,
+    estimate_auto_vtln_warp,
     load_wav,
     make_synthetic_speech_targets,
     save_wav,
+    vocal_imitation_loss,
 )
 
 
@@ -126,3 +128,25 @@ def test_vocal_cli_babble_and_synthetic_train(tmp_path: Path) -> None:
     )
     assert (samples_dir / "hello_before.wav").exists()
     assert (samples_dir / "hello_after.wav").exists()
+
+
+def test_speaker_invariant_auto_vtln_and_cmn_delta_loss() -> None:
+    voiced = torch.ones(1, 50)
+    deep_male_f0 = torch.full((1, 50), 115.0)
+    high_female_f0 = torch.full((1, 50), 220.0)
+
+    warp_male = estimate_auto_vtln_warp(
+        deep_male_f0, voiced, anatomy_f0_min_hz=235.0, anatomy_f0_max_hz=435.0
+    )
+    warp_female = estimate_auto_vtln_warp(
+        high_female_f0, voiced, anatomy_f0_min_hz=235.0, anatomy_f0_max_hz=435.0
+    )
+    assert warp_male > warp_female + 0.08
+    assert 1.15 <= warp_male <= 1.32
+
+    t = torch.linspace(0.0, 0.5, 8000)
+    a = 0.5 * torch.sin(2.0 * 3.14159 * 240.0 * t)
+    b = 0.5 * torch.sin(2.0 * 3.14159 * 240.0 * t)
+    loss, metrics = vocal_imitation_loss(a, b, target_vtln_warp=None)
+    assert torch.isfinite(loss)
+    assert {"cmn", "delta", "vtln_warp"}.issubset(metrics.keys())

@@ -16,9 +16,9 @@ If a neural network outputs raw waveforms or unconstrained audio tokens, early e
    - `VocalMotorNet` is a lightweight 4-stage dilated Conv1D trajectory decoder (`< 650 KB`) that outputs **24 continuous muscle controls per 5 ms frame**. Every possible muscle command stays inside LOOI's own unmistakable voice.
 2. **Physical Muscle Inertia (`MuscleInertiaFilter`):**
    - Smooth differentiable depthwise Gaussian filter (~14 ms time constant) prevents waveform clicks and jitter while preserving crisp 15–30 ms consonant stops and plosive releases.
-3. **Multi-Resolution STFT + Piecewise VTLN + Direct `f0`/Voicing Supervision (`features.py`):**
-   - When you speak near LOOI in an adult voice, `extract_pitch_and_voicing` runs a zero-dependency local autocorrelation tracker to extract your natural pitch melody and voicing breaks, then maps your median pitch smoothly into LOOI's anatomy register (with `f0` detached from chaotic STFT phase gradients so every profile tracks expressive intonation without rail-slamming).
-   - Combined with 3-scale multi-resolution STFT (`128/32`, `512/128`, `1024/256`), piecewise VTLN warping on vowel formants (`< 3.4 kHz`), and a voiced-vowel noise hygiene term so vowels stay pure and non-static while consonants stay crisp.
+3. **Speaker-Invariant CMN + $\Delta$-Mel + Auto-VTLN + Direct `f0`/Voicing Supervision (`features.py`):**
+   - When you speak near LOOI, `extract_pitch_and_voicing` runs a zero-dependency local autocorrelation tracker to extract your natural pitch melody and voicing breaks, maps your median pitch into LOOI's anatomy register, and automatically computes speaker-adaptive VTLN (`estimate_auto_vtln_warp`, scaling formants via $L \propto f_0^{-0.22}$).
+   - Combined with **Speech-Active Cepstral Mean Normalization (CMN)** (subtracting each teacher's static voice timbre/mic coloration) and **temporal $\Delta$-mel** (matching pure formant glides & consonant transitions) across 3 STFT resolutions (`128/32`, `512/128`, `1024/256`), plus glottal-tilt anchoring so LOOI learns *what* is said in **one identical voice** regardless of who taught it.
 4. **Neuromodulator Coupling:**
    - Dopamine brightens harmonics and lifts intonation; startle tightens pitch tension; boredom/sleep softens voicing and lowers energy.
 
