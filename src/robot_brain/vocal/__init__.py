@@ -13,6 +13,7 @@ from robot_brain.vocal.learner import (
 from robot_brain.vocal.motor_net import VocalMotorNet
 from robot_brain.vocal.tract import (
     NUM_MUSCLES,
+    VOCAL_PROFILES,
     DifferentiableVocalTract,
     MuscleInertiaFilter,
     VocalAnatomy,
@@ -22,6 +23,7 @@ __all__ = [
     "DifferentiableVocalTract",
     "MuscleInertiaFilter",
     "NUM_MUSCLES",
+    "VOCAL_PROFILES",
     "VocalAnatomy",
     "VocalLearner",
     "VocalMotorNet",

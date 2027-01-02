@@ -234,6 +234,7 @@ class VocalLearner:
         store: VocalTargetStore,
         *,
         steps: int = 100,
+        vtln_warp_override: float | None = None,
     ) -> VocalTrainingReport:
         """Optimize VocalMotorNet to imitate stored local speech targets in LOOI's own voice."""
         targets = store.list_targets()
@@ -261,7 +262,8 @@ class VocalLearner:
                 for t, c_vec, wav, n_frames in loaded:
                     muscles = self.motor_net(c_vec, neutral_m, n_frames)
                     synth, _ = self.tract(muscles, deterministic_noise=True)
-                    loss, _ = vocal_imitation_loss(synth, wav, target_vtln_warp=t.vtln_warp)
+                    warp = vtln_warp_override if vtln_warp_override is not None else t.vtln_warp
+                    loss, _ = vocal_imitation_loss(synth, wav, target_vtln_warp=warp)
                     val = float(loss.item())
                     per_lbl[t.label] = val
                     total_val += val
@@ -280,7 +282,8 @@ class VocalLearner:
             for t, c_vec, wav, n_frames in loaded:
                 muscles = self.motor_net(c_vec, neutral_m, n_frames)
                 synth, _ = self.tract(muscles, deterministic_noise=True)
-                loss, _ = vocal_imitation_loss(synth, wav, target_vtln_warp=t.vtln_warp)
+                warp = vtln_warp_override if vtln_warp_override is not None else t.vtln_warp
+                loss, _ = vocal_imitation_loss(synth, wav, target_vtln_warp=warp)
                 # Light effort regularizer (keep consonants crisp!)
                 effort = ((muscles[:, 1:, :6] - muscles[:, :-1, :6]) ** 2).mean() * 0.03
                 batch_loss = batch_loss + t.dopamine_weight * (loss + effort)

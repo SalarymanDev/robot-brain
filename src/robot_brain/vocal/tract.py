@@ -43,6 +43,103 @@ class VocalAnatomy:
     inertia_ms: float = (
         16.0  # Fast enough for crisp plosives/consonants, smooth enough for zero clicks
     )
+    rolloff_min: float = 1.30  # Brightest glottal harmonic rolloff (tilt = 1)
+    rolloff_max: float = 2.15  # Warmest glottal harmonic rolloff (tilt = 0)
+    voiced_gain: float = 0.55
+    noise_gain: float = 0.32
+    phase_mode: str = "linear"  # "linear" (buzzy pulse) or "schroeder" (smooth organic)
+    vtln_warp: float = 1.12  # Recommended VTLN warp matching this tract length
+
+
+VOCAL_PROFILES: dict[str, VocalAnatomy] = {
+    "baseline_v2": VocalAnatomy(),
+    "smooth_phase": VocalAnatomy(
+        rolloff_min=1.75,
+        rolloff_max=2.50,
+        noise_gain=0.22,
+        phase_mode="schroeder",
+    ),
+    "warm_natural": VocalAnatomy(
+        f0_min_hz=155.0,
+        f0_max_hz=315.0,
+        f1_min_hz=265.0,
+        f1_max_hz=960.0,
+        f2_min_hz=820.0,
+        f2_max_hz=2750.0,
+        f3_min_hz=2180.0,
+        f3_max_hz=3680.0,
+        bw1_hz=110.0,
+        bw2_hz=155.0,
+        bw3_hz=215.0,
+        bw4_hz=285.0,
+        inertia_ms=18.0,
+        rolloff_min=1.85,
+        rolloff_max=2.65,
+        noise_gain=0.22,
+        phase_mode="schroeder",
+        vtln_warp=1.04,
+    ),
+    "soft_child": VocalAnatomy(
+        f0_min_hz=220.0,
+        f0_max_hz=420.0,
+        f1_min_hz=330.0,
+        f1_max_hz=1150.0,
+        f2_min_hz=1000.0,
+        f2_max_hz=3200.0,
+        f3_min_hz=2500.0,
+        f3_max_hz=4100.0,
+        bw1_hz=100.0,
+        bw2_hz=140.0,
+        bw3_hz=200.0,
+        bw4_hz=270.0,
+        inertia_ms=16.0,
+        rolloff_min=1.80,
+        rolloff_max=2.55,
+        noise_gain=0.22,
+        phase_mode="schroeder",
+        vtln_warp=1.16,
+    ),
+    "tiny_sprite": VocalAnatomy(
+        f0_min_hz=265.0,
+        f0_max_hz=480.0,
+        f1_min_hz=380.0,
+        f1_max_hz=1250.0,
+        f2_min_hz=1150.0,
+        f2_max_hz=3450.0,
+        f3_min_hz=2750.0,
+        f3_max_hz=4300.0,
+        bw1_hz=90.0,
+        bw2_hz=125.0,
+        bw3_hz=180.0,
+        bw4_hz=245.0,
+        inertia_ms=15.0,
+        rolloff_min=1.70,
+        rolloff_max=2.45,
+        noise_gain=0.24,
+        phase_mode="schroeder",
+        vtln_warp=1.24,
+    ),
+    "mellow_buddy": VocalAnatomy(
+        f0_min_hz=120.0,
+        f0_max_hz=255.0,
+        f1_min_hz=250.0,
+        f1_max_hz=900.0,
+        f2_min_hz=780.0,
+        f2_max_hz=2550.0,
+        f3_min_hz=2100.0,
+        f3_max_hz=3500.0,
+        bw1_hz=115.0,
+        bw2_hz=160.0,
+        bw3_hz=220.0,
+        bw4_hz=290.0,
+        inertia_ms=20.0,
+        rolloff_min=1.95,
+        rolloff_max=2.75,
+        noise_gain=0.19,
+        phase_mode="schroeder",
+        vtln_warp=0.96,
+    ),
+}
 
 
 class MuscleInertiaFilter(nn.Module):
@@ -82,8 +179,12 @@ class DifferentiableVocalTract(nn.Module):
         self.register_buffer("harmonics", harmonics)
         self.harmonics: torch.Tensor
 
-        # Fixed harmonic phase offsets (natural glottal pulse shape, much warmer than pure sin)
-        phase_offsets = torch.linspace(0.0, math.pi * 0.75, self.anatomy.num_harmonics)
+        # Fixed harmonic phase offsets: linear (buzzy pulse) vs Schroeder (smooth dispersed phase)
+        if self.anatomy.phase_mode == "schroeder":
+            idx = torch.arange(self.anatomy.num_harmonics, dtype=torch.float32)
+            phase_offsets = math.pi * idx * (idx + 1.0) / float(self.anatomy.num_harmonics)
+        else:
+            phase_offsets = torch.linspace(0.0, math.pi * 0.75, self.anatomy.num_harmonics)
         self.register_buffer("phase_offsets", phase_offsets)
         self.phase_offsets: torch.Tensor
 
@@ -145,7 +246,9 @@ class DifferentiableVocalTract(nn.Module):
         f2 = a.f2_min_hz + f2_c * (a.f2_max_hz - a.f2_min_hz)
         f3 = a.f3_min_hz + f3_c * (a.f3_max_hz - a.f3_min_hz)
         f4 = a.f4_min_hz + f4_c * (a.f4_max_hz - a.f4_min_hz)
-        rolloff = 2.15 - 0.85 * (tilt + tilt_shift).clamp(0.0, 1.0)  # 1.3 (bright) .. 2.15 (warm)
+        rolloff = a.rolloff_max - (a.rolloff_max - a.rolloff_min) * (tilt + tilt_shift).clamp(
+            0.0, 1.0
+        )
 
         return {
             "f0": f0,
@@ -210,7 +313,7 @@ class DifferentiableVocalTract(nn.Module):
 
         phases = base_phase.unsqueeze(1) * h + self.phase_offsets.view(1, -1, 1)
         voiced = (amps * torch.sin(phases)).sum(dim=1)
-        voiced = voiced * (voicing_s**1.4) * 0.55
+        voiced = voiced * (voicing_s**1.4) * a.voiced_gain
 
         # 2. 16-band DDSP filtered noise via differentiable STFT/ISTFT (crisp consonant bursts)
         if deterministic_noise:
@@ -232,7 +335,7 @@ class DifferentiableVocalTract(nn.Module):
         band_gains = params["noise_bands"].transpose(1, 2)  # (B, 16, T)
         band_gains = F.interpolate(band_gains, size=t_stft, mode="linear", align_corners=False)
         bin_gains = torch.matmul(self.noise_band_mat.T.unsqueeze(0), band_gains)  # (B, 129, T_stft)
-        shaped_spec = noise_spec * (bin_gains**1.6) * 0.32
+        shaped_spec = noise_spec * (bin_gains**1.6) * a.noise_gain
         noise_audio = torch.istft(
             shaped_spec,
             n_fft=self._noise_fft,
