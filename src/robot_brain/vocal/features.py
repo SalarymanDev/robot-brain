@@ -302,10 +302,10 @@ def vocal_imitation_loss(
         )
         # Keep unvoiced voicing low and voiced vowels genuinely voiced
         voicing_loss = F.l1_loss(s_v, t_v)
-        # Penalize ALL 16 noise bands during voiced vowels AND add light global noise sparsity
-        # so the noise channel stays clean (zero onset hiss spikes, zero whispering over vowels!)
-        all_noise = s_noise.mean(dim=-1)
-        vowel_noise_pen = (all_noise * (v_weight**1.5)).mean() + 0.35 * all_noise.mean()
+        # Keep low/mid noise clean during strongly voiced vowels while leaving unvoiced
+        # consonants (k/f/s/h/g) crisp and intelligible!
+        low_mid_noise = s_noise[..., :12].mean(dim=-1)
+        vowel_noise_pen = (low_mid_noise * (v_weight**2)).mean()
 
     total = (
         1.0 * mr_mel_loss
@@ -313,7 +313,7 @@ def vocal_imitation_loss(
         + 0.9 * rhythm_loss
         + 3.0 * f0_loss
         + 0.9 * voicing_loss
-        + 0.85 * vowel_noise_pen
+        + 0.45 * vowel_noise_pen
     )
     metrics = {
         "total": float(total.item()),
