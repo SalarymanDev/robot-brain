@@ -9,6 +9,7 @@ import torch
 from robot_brain.runtime.cli import main as cli_main
 from robot_brain.schemas.modulation import NeuromodulatorState
 from robot_brain.vocal import (
+    NUM_MUSCLES,
     DifferentiableVocalTract,
     MuscleInertiaFilter,
     VocalAnatomy,
@@ -23,19 +24,19 @@ from robot_brain.vocal import (
 def test_vocal_tract_enforces_fixed_anatomy_bounds_and_smooth_inertia() -> None:
     anatomy = VocalAnatomy()
     tract = DifferentiableVocalTract(anatomy)
-    inertia = MuscleInertiaFilter(frame_rate_hz=100.0, inertia_ms=70.0)
+    inertia = MuscleInertiaFilter(frame_rate_hz=100.0, inertia_ms=anatomy.inertia_ms)
 
     # Sharp step impulse in muscle controls must be smoothed by physical muscle inertia
-    step = torch.zeros(1, 50, 6)
+    step = torch.zeros(1, 50, NUM_MUSCLES)
     step[0, 25:, :] = 1.0
     smooth = inertia(step)
     raw_max_jump = float((step[:, 1:, :] - step[:, :-1, :]).abs().max().item())
     smooth_max_jump = float((smooth[:, 1:, :] - smooth[:, :-1, :]).abs().max().item())
-    assert smooth_max_jump < raw_max_jump * 0.35
+    assert smooth_max_jump < raw_max_jump * 0.80
 
     # Even extreme random muscle inputs stay strictly inside LOOI's vocal anatomy manifold
     torch.manual_seed(0)
-    rand_muscles = torch.rand(2, 60, 6)
+    rand_muscles = torch.rand(2, 60, NUM_MUSCLES)
     audio, params = tract(rand_muscles)
     assert audio.shape == (2, 60 * anatomy.frame_hop)
     assert torch.all(torch.isfinite(audio))
@@ -44,7 +45,7 @@ def test_vocal_tract_enforces_fixed_anatomy_bounds_and_smooth_inertia() -> None:
     assert float(params["f0"].max().item()) <= anatomy.f0_max_hz + 1e-3
 
     # Neuromodulator coupling: startle raises pitch vs sleepy boredom
-    neutral_m = torch.full((1, 40, 6), 0.5)
+    neutral_m = torch.full((1, 40, NUM_MUSCLES), 0.5)
     _, p_sleepy = tract(neutral_m, neuromodulators=NeuromodulatorState(curiosity_boredom=-0.9))
     _, p_startled = tract(neutral_m, neuromodulators=NeuromodulatorState(startle=0.9))
     assert float(p_startled["f0"].mean().item()) > float(p_sleepy["f0"].mean().item())

@@ -16,7 +16,7 @@ from robot_brain.schemas.modulation import NeuromodulatorState
 from robot_brain.vocal.audio_io import load_wav, save_wav
 from robot_brain.vocal.features import vocal_imitation_loss
 from robot_brain.vocal.motor_net import VocalMotorNet, _mod_tensor
-from robot_brain.vocal.tract import DifferentiableVocalTract, VocalAnatomy
+from robot_brain.vocal.tract import NUM_MUSCLES, DifferentiableVocalTract, VocalAnatomy
 
 
 def deterministic_concept_vec(label: str, dim: int = 64) -> list[float]:
@@ -37,7 +37,7 @@ class VocalTarget(BaseModel):
     wav_file: str
     concept_vec: list[float]
     dopamine_weight: float = Field(default=1.0, ge=0.1, le=3.0)
-    vtln_warp: float = Field(default=1.35, ge=0.5, le=2.0)
+    vtln_warp: float = Field(default=1.12, ge=0.5, le=2.0)
     created_ms: int = Field(ge=0)
 
 
@@ -77,7 +77,7 @@ class VocalTargetStore:
         sample_rate: int = 16000,
         concept_vec: list[float] | None = None,
         dopamine_weight: float = 1.0,
-        vtln_warp: float = 1.35,
+        vtln_warp: float = 1.12,
     ) -> VocalTarget:
         tid = f"vt-{uuid.uuid4().hex[:10]}"
         safe = "".join(c if c.isalnum() else "_" for c in label.lower()).strip("_") or "sound"
@@ -104,7 +104,7 @@ class VocalTargetStore:
         wav_path: Path | str,
         *,
         dopamine_weight: float = 1.0,
-        vtln_warp: float = 1.35,
+        vtln_warp: float = 1.12,
     ) -> VocalTarget:
         audio = load_wav(wav_path, target_sr=16000)
         return self.add_target(
@@ -125,8 +125,8 @@ def make_synthetic_speech_targets(
 ) -> list[VocalTarget]:
     """Generate 3 distinct adult-pitched synthetic vocal targets ('hello', 'boop', 'mug').
 
-    Uses an adult-scaled Source-Filter tract (~130-260 Hz) so VTLN must genuinely normalize
-    into LOOI's smaller creature voice (260-580 Hz) during imitation training!
+    Uses an adult-scaled Source-Filter tract (~125-270 Hz) so VTLN must genuinely normalize
+    into LOOI's smaller creature voice (195-380 Hz) during imitation training!
     """
     adult_anatomy = VocalAnatomy(
         f0_min_hz=125.0,
@@ -141,40 +141,42 @@ def make_synthetic_speech_targets(
     adult_tract = DifferentiableVocalTract(adult_anatomy)
     t = torch.linspace(0.0, 1.0, num_frames)
 
-    # 1) "hello": two-syllable rising greeting ("he-LLO!") with soft opening breath
-    m_hello = torch.zeros(1, num_frames, 6)
+    m_hello = torch.zeros(1, num_frames, NUM_MUSCLES)
     m_hello[0, :, 0] = 0.25 + 0.65 * (t**1.4)  # rising pitch
-    m_hello[0, :, 1] = 0.35 + 0.45 * torch.sin(t * 3.14)  # jaw open
-    m_hello[0, :, 2] = 0.80 * (1.0 - t) + 0.15 * t  # "eh" -> "oh"
-    m_hello[0, :, 3] = 0.15 + 0.75 * t  # lips round on "lo"
-    m_hello[0, :, 4] = (
+    m_hello[0, :, 1] = (
         torch.exp(-((t - 0.28) ** 2) / 0.025) + torch.exp(-((t - 0.70) ** 2) / 0.04)
     ).clamp(0.0, 1.0)
-    m_hello[0, :, 5] = 0.55 * torch.exp(-((t - 0.10) ** 2) / 0.008)
+    m_hello[0, :, 2] = 0.35 + 0.45 * torch.sin(t * 3.14)  # F1
+    m_hello[0, :, 3] = 0.80 * (1.0 - t) + 0.15 * t  # F2 ("eh" -> "oh")
+    m_hello[0, :, 4] = 0.55
+    m_hello[0, :, 5] = 0.50
+    m_hello[0, :, 14:18] = (0.55 * torch.exp(-((t - 0.10) ** 2) / 0.008)).unsqueeze(-1)
 
     # 2) "boop": single bouncy short pop with falling tail
-    m_boop = torch.zeros(1, num_frames, 6)
+    m_boop = torch.zeros(1, num_frames, NUM_MUSCLES)
     m_boop[0, :, 0] = 0.80 * torch.exp(-((t - 0.35) ** 2) / 0.05) + 0.15
-    m_boop[0, :, 1] = 0.20
-    m_boop[0, :, 2] = 0.15
-    m_boop[0, :, 3] = 0.85
-    m_boop[0, :, 4] = torch.exp(-((t - 0.40) ** 2) / 0.025)
-    m_boop[0, :, 5] = 0.30 * torch.exp(-((t - 0.22) ** 2) / 0.005)
+    m_boop[0, :, 1] = torch.exp(-((t - 0.42) ** 2) / 0.025)
+    m_boop[0, :, 2] = 0.18
+    m_boop[0, :, 3] = 0.12
+    m_boop[0, :, 4] = 0.30
+    m_boop[0, :, 5] = 0.40
+    m_boop[0, :, 10:15] = (0.40 * torch.exp(-((t - 0.22) ** 2) / 0.004)).unsqueeze(-1)
 
     # 3) "mug": warm low-to-mid single open syllable ("m-AH-g")
-    m_mug = torch.zeros(1, num_frames, 6)
-    m_mug[0, :, 0] = 0.55 - 0.35 * t  # gentle falling tone
-    m_mug[0, :, 1] = 0.85 * torch.exp(-((t - 0.50) ** 2) / 0.07)
-    m_mug[0, :, 2] = 0.45
-    m_mug[0, :, 3] = 0.25
-    m_mug[0, :, 4] = torch.exp(-((t - 0.48) ** 2) / 0.06)
-    m_mug[0, :, 5] = 0.10
+    m_mug = torch.zeros(1, num_frames, NUM_MUSCLES)
+    m_mug[0, :, 0] = 0.55 - 0.35 * t
+    m_mug[0, :, 1] = torch.exp(-((t - 0.48) ** 2) / 0.06)
+    m_mug[0, :, 2] = 0.80 * torch.exp(-((t - 0.50) ** 2) / 0.07)
+    m_mug[0, :, 3] = 0.42
+    m_mug[0, :, 4] = 0.45
+    m_mug[0, :, 5] = 0.50
+    m_mug[0, :, 6] = 0.70 * torch.exp(-((t - 0.22) ** 2) / 0.012)  # opening "m" nasal murmur
 
     created: list[VocalTarget] = []
     with torch.no_grad():
         for label, muscles in (("hello", m_hello), ("boop", m_boop), ("mug", m_mug)):
             wav, _ = adult_tract(muscles, deterministic_noise=True)
-            created.append(store.add_target(label, wav.squeeze(0), vtln_warp=1.35))
+            created.append(store.add_target(label, wav.squeeze(0), vtln_warp=1.12))
     return created
 
 
@@ -268,6 +270,9 @@ class VocalLearner:
         initial_loss, _ = eval_all()
 
         opt = torch.optim.Adam(self.motor_net.parameters(), lr=self.lr)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt, T_max=max(1, steps), eta_min=self.lr * 0.15
+        )
         self.motor_net.train()
         for _ in range(steps):
             opt.zero_grad()
@@ -276,13 +281,14 @@ class VocalLearner:
                 muscles = self.motor_net(c_vec, neutral_m, n_frames)
                 synth, _ = self.tract(muscles, deterministic_noise=True)
                 loss, _ = vocal_imitation_loss(synth, wav, target_vtln_warp=t.vtln_warp)
-                # Mild smoothness effort regularizer encourages natural articulation
-                effort = ((muscles[:, 1:, :] - muscles[:, :-1, :]) ** 2).mean() * 0.15
+                # Light effort regularizer (keep consonants crisp!)
+                effort = ((muscles[:, 1:, :6] - muscles[:, :-1, :6]) ** 2).mean() * 0.03
                 batch_loss = batch_loss + t.dopamine_weight * (loss + effort)
             batch_loss = batch_loss / float(len(loaded))
             batch_loss.backward()  # type: ignore[no-untyped-call]
             torch.nn.utils.clip_grad_norm_(self.motor_net.parameters(), 1.0)
             opt.step()
+            sched.step()
 
         self.motor_net.eval()
         final_loss, per_label = eval_all()

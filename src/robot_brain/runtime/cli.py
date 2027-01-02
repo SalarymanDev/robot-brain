@@ -285,7 +285,7 @@ def main(argv: list[str] | None = None) -> None:
     pv_add.add_argument("--reward", type=float, default=1.0)
 
     pv_tr = vsub.add_parser("train", help="Train VocalMotorNet on stored local speech targets")
-    pv_tr.add_argument("--steps", type=int, default=120)
+    pv_tr.add_argument("--steps", type=int, default=220)
     pv_tr.add_argument("--synthetic", action="store_true", help="Seed synthetic targets if empty")
     pv_tr.add_argument("--out-dir", type=str, default=None, help="Directory for before/after WAVs")
     pv_tr.add_argument("--play", action="store_true", help="Play trained samples aloud")
