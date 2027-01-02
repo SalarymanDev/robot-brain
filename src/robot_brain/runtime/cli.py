@@ -12,7 +12,16 @@ from robot_brain.runtime.evals import run_ablation_eval, run_all_evals, summariz
 from robot_brain.runtime.orchestrator import BrainOrchestrator
 from robot_brain.runtime.recorder import SessionReplayer
 from robot_brain.schemas.config import BrainConfig
+from robot_brain.schemas.modulation import NeuromodulatorState
 from robot_brain.schemas.senses import SensoryFrame
+from robot_brain.vocal import (
+    VocalLearner,
+    VocalTargetStore,
+    make_synthetic_speech_targets,
+    play_wav,
+    record_mic_wav,
+    save_wav,
+)
 
 
 def _guess_lan_ip() -> str:
@@ -93,6 +102,85 @@ def _cmd_report(args: argparse.Namespace) -> None:
     print(rep.to_markdown())
 
 
+def _mood_preset(name: str) -> NeuromodulatorState:
+    if name == "happy":
+        return NeuromodulatorState(dopamine_fast=0.85, dopamine_slow=0.5, curiosity_boredom=0.4)
+    if name == "curious":
+        return NeuromodulatorState(surprise=0.65, thinking=0.5, curiosity_boredom=0.8)
+    if name == "sleepy":
+        return NeuromodulatorState(curiosity_boredom=-0.85)
+    if name == "startled":
+        return NeuromodulatorState(startle=0.9, surprise=0.9)
+    return NeuromodulatorState()
+
+
+def _cmd_vocal(args: argparse.Namespace) -> None:
+    data_dir = Path(args.data_dir) if args.data_dir else BrainConfig().data_dir
+    store = VocalTargetStore(data_dir / "vocal_targets")
+    ckpt_path = data_dir / "checkpoints" / "vocal_motor.pt"
+    learner = VocalLearner()
+    if ckpt_path.exists():
+        learner.load_checkpoint(ckpt_path)
+
+    if args.vocal_cmd == "babble":
+        mods = _mood_preset(args.mood)
+        audio = learner.synthesize_label(
+            args.label,
+            num_frames=int(args.seconds * 100),
+            neuromodulators=mods,
+            babble_std=args.explore,
+            seed=args.seed,
+        )
+        out = save_wav(args.out, audio)
+        print(f"Saved LOOI babble ({args.mood}, {args.seconds:.2f}s) -> {out}")
+        if args.play:
+            play_wav(out)
+    elif args.vocal_cmd == "record":
+        tmp_wav = data_dir / "vocal_targets" / "_tmp_rec.wav"
+        print(f"Recording {args.seconds:.1f}s for label {args.label!r} — speak now...")
+        record_mic_wav(tmp_wav, seconds=args.seconds)
+        target = store.add_wav_file(args.label, tmp_wav, dopamine_weight=args.reward)
+        tmp_wav.unlink(missing_ok=True)
+        print(
+            f"Stored target {target.target_id} ({target.label}) -> {store.root / target.wav_file}"
+        )
+    elif args.vocal_cmd == "add-target":
+        target = store.add_wav_file(args.label, Path(args.wav), dopamine_weight=args.reward)
+        print(
+            f"Imported target {target.target_id} ({target.label}) -> {store.root / target.wav_file}"
+        )
+    elif args.vocal_cmd == "train":
+        if not store.list_targets():
+            if args.synthetic:
+                make_synthetic_speech_targets(store)
+                print("Created 3 synthetic speech targets: 'hello', 'boop', 'mug'.")
+            else:
+                raise SystemExit(
+                    "No vocal targets found. Record one (`robot-brain vocal record --label hi`), "
+                    "import a WAV (`add-target`), or pass `--synthetic`."
+                )
+        out_dir = Path(args.out_dir) if args.out_dir else (data_dir / "vocal_samples")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        targets = store.list_targets()
+        for t in targets:
+            before = learner.synthesize_label(t.label, babble_std=0.20, seed=7)
+            save_wav(out_dir / f"{t.label}_before.wav", before)
+
+        report = learner.train_on_store(store, steps=args.steps)
+        learner.save_checkpoint(ckpt_path)
+        print(
+            f"Vocal training complete ({report.steps} steps, {report.num_targets} targets): "
+            f"loss {report.initial_loss:.4f} -> {report.final_loss:.4f} "
+            f"(-{report.reduction_pct:.1f}%)"
+        )
+        for lbl, loss_v in report.per_label_loss.items():
+            after = learner.synthesize_label(lbl, babble_std=0.0)
+            after_path = save_wav(out_dir / f"{lbl}_after.wav", after)
+            print(f"  {lbl:12s} loss={loss_v:.4f}  sample={after_path}")
+            if args.play:
+                play_wav(after_path)
+
+
 def _cmd_replay(args: argparse.Namespace) -> None:
     replayer = SessionReplayer(Path(args.session))
     frames = [val for _, kind, val in replayer.iter_typed() if kind == "sensory_frame"]
@@ -171,6 +259,37 @@ def main(argv: list[str] | None = None) -> None:
     p_long = sub.add_parser("report", help="Summarize longitudinal multi-day JSONL captures")
     p_long.add_argument("sessions", nargs="+", type=str)
 
+    p_voc = sub.add_parser("vocal", help="Developmental vocal babbling & imitation playground")
+    p_voc.add_argument("--data-dir", type=str, default=None)
+    vsub = p_voc.add_subparsers(dest="vocal_cmd", required=True)
+
+    pv_bab = vsub.add_parser("babble", help="Generate a LOOI vocal-tract babble WAV")
+    pv_bab.add_argument("--label", type=str, default="hello")
+    pv_bab.add_argument(
+        "--mood", choices=["neutral", "happy", "curious", "sleepy", "startled"], default="curious"
+    )
+    pv_bab.add_argument("--seconds", type=float, default=0.8)
+    pv_bab.add_argument("--explore", type=float, default=0.25)
+    pv_bab.add_argument("--seed", type=int, default=None)
+    pv_bab.add_argument("--out", type=str, default="babble.wav")
+    pv_bab.add_argument("--play", action="store_true")
+
+    pv_rec = vsub.add_parser("record", help="Record a target speech clip from your Mac mic")
+    pv_rec.add_argument("--label", type=str, required=True)
+    pv_rec.add_argument("--seconds", type=float, default=1.2)
+    pv_rec.add_argument("--reward", type=float, default=1.2)
+
+    pv_add = vsub.add_parser("add-target", help="Import an existing 16-bit WAV as a vocal target")
+    pv_add.add_argument("--label", type=str, required=True)
+    pv_add.add_argument("--wav", type=str, required=True)
+    pv_add.add_argument("--reward", type=float, default=1.0)
+
+    pv_tr = vsub.add_parser("train", help="Train VocalMotorNet on stored local speech targets")
+    pv_tr.add_argument("--steps", type=int, default=120)
+    pv_tr.add_argument("--synthetic", action="store_true", help="Seed synthetic targets if empty")
+    pv_tr.add_argument("--out-dir", type=str, default=None, help="Directory for before/after WAVs")
+    pv_tr.add_argument("--play", action="store_true", help="Play trained samples aloud")
+
     args = parser.parse_args(argv)
     if args.cmd == "run":
         _cmd_run(args)
@@ -180,6 +299,8 @@ def main(argv: list[str] | None = None) -> None:
         _cmd_replay(args)
     elif args.cmd == "report":
         _cmd_report(args)
+    elif args.cmd == "vocal":
+        _cmd_vocal(args)
 
 
 if __name__ == "__main__":
