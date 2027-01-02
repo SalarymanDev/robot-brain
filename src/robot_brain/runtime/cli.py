@@ -15,6 +15,8 @@ from robot_brain.schemas.config import BrainConfig
 from robot_brain.schemas.modulation import NeuromodulatorState
 from robot_brain.schemas.senses import SensoryFrame
 from robot_brain.vocal import (
+    VOCAL_PROFILES,
+    DifferentiableVocalTract,
     VocalLearner,
     VocalTargetStore,
     make_synthetic_speech_targets,
@@ -118,15 +120,17 @@ def _cmd_vocal(args: argparse.Namespace) -> None:
     data_dir = Path(args.data_dir) if args.data_dir else BrainConfig().data_dir
     store = VocalTargetStore(data_dir / "vocal_targets")
     ckpt_path = data_dir / "checkpoints" / "vocal_motor.pt"
-    learner = VocalLearner()
+    anatomy = VOCAL_PROFILES[args.profile]
+    learner = VocalLearner(tract=DifferentiableVocalTract(anatomy))
     if ckpt_path.exists():
         learner.load_checkpoint(ckpt_path)
 
     if args.vocal_cmd == "babble":
         mods = _mood_preset(args.mood)
+        frame_hz = anatomy.sample_rate / anatomy.frame_hop
         audio = learner.synthesize_label(
             args.label,
-            num_frames=int(args.seconds * 100),
+            num_frames=max(10, int(args.seconds * frame_hz)),
             neuromodulators=mods,
             babble_std=args.explore,
             seed=args.seed,
@@ -166,7 +170,9 @@ def _cmd_vocal(args: argparse.Namespace) -> None:
             before = learner.synthesize_label(t.label, babble_std=0.20, seed=7)
             save_wav(out_dir / f"{t.label}_before.wav", before)
 
-        report = learner.train_on_store(store, steps=args.steps)
+        report = learner.train_on_store(
+            store, steps=args.steps, vtln_warp_override=anatomy.vtln_warp
+        )
         learner.save_checkpoint(ckpt_path)
         print(
             f"Vocal training complete ({report.steps} steps, {report.num_targets} targets): "
@@ -261,6 +267,12 @@ def main(argv: list[str] | None = None) -> None:
 
     p_voc = sub.add_parser("vocal", help="Developmental vocal babbling & imitation playground")
     p_voc.add_argument("--data-dir", type=str, default=None)
+    p_voc.add_argument(
+        "--profile",
+        choices=list(VOCAL_PROFILES.keys()),
+        default="natural_mid",
+        help="VocalAnatomy voice profile preset",
+    )
     vsub = p_voc.add_subparsers(dest="vocal_cmd", required=True)
 
     pv_bab = vsub.add_parser("babble", help="Generate a LOOI vocal-tract babble WAV")

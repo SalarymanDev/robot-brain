@@ -1,4 +1,4 @@
-"""Differentiable Klatt + DDSP Virtual Vocal Tract for intelligible, coherent creature speech."""
+"""Differentiable Cascaded-Klatt + Exact-COLA 16-band DDSP Virtual Vocal Tract (v3)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from robot_brain.schemas.modulation import NeuromodulatorState
 
 NUM_NOISE_BANDS = 16
-# Controls per 10 ms frame:
+# Controls per 5 ms frame:
 #   0: pitch_rel, 1: voicing, 2: f1, 3: f2, 4: f3, 5: f4,
 #   6: nasal_amp, 7: glottal_tilt, 8..23: 16-band DDSP consonant/fricative noise gains
 NUM_MUSCLES = 8 + NUM_NOISE_BANDS
@@ -23,121 +23,137 @@ class VocalAnatomy:
     """Frozen vocal-tract 'DNA' locking every vocalization to LOOI's coherent voice."""
 
     sample_rate: int = 16000
-    frame_hop: int = 160  # 10 ms frames (100 Hz)
-    num_harmonics: int = 36
-    # Dense enough harmonics (~200-360 Hz) to clearly resolve F1/F2 vowels while sounding small/cute
-    f0_min_hz: float = 195.0
-    f0_max_hz: float = 380.0
-    f1_min_hz: float = 280.0
-    f1_max_hz: float = 1050.0
-    f2_min_hz: float = 850.0
-    f2_max_hz: float = 2950.0
-    f3_min_hz: float = 2250.0
-    f3_max_hz: float = 3850.0
-    f4_min_hz: float = 3400.0
-    f4_max_hz: float = 4900.0
-    bw1_hz: float = 70.0
-    bw2_hz: float = 105.0
-    bw3_hz: float = 155.0
-    bw4_hz: float = 220.0
-    inertia_ms: float = (
-        16.0  # Fast enough for crisp plosives/consonants, smooth enough for zero clicks
-    )
-    rolloff_min: float = 1.30  # Brightest glottal harmonic rolloff (tilt = 1)
-    rolloff_max: float = 2.15  # Warmest glottal harmonic rolloff (tilt = 0)
-    voiced_gain: float = 0.55
-    noise_gain: float = 0.32
-    phase_mode: str = "linear"  # "linear" (buzzy pulse) or "schroeder" (smooth organic)
-    vtln_warp: float = 1.12  # Recommended VTLN warp matching this tract length
+    frame_hop: int = 80  # 5 ms frames (200 Hz) for crisp consonants & smooth glides
+    num_harmonics: int = 44
+    f0_min_hz: float = 175.0
+    f0_max_hz: float = 345.0
+    f1_min_hz: float = 270.0
+    f1_max_hz: float = 1020.0
+    f2_min_hz: float = 820.0
+    f2_max_hz: float = 2900.0
+    f3_min_hz: float = 2200.0
+    f3_max_hz: float = 3800.0
+    f4_min_hz: float = 3350.0
+    f4_max_hz: float = 4850.0
+    bw1_hz: float = 85.0
+    bw2_hz: float = 120.0
+    bw3_hz: float = 175.0
+    bw4_hz: float = 240.0
+    inertia_ms: float = 14.0
+    rolloff_min: float = 1.65  # Brightest glottal harmonic rolloff (tilt = 1)
+    rolloff_max: float = 2.45  # Warmest glottal harmonic rolloff (tilt = 0)
+    voiced_gain: float = 0.48
+    noise_gain: float = 0.24
+    phase_mode: str = "schroeder"  # "schroeder" (smooth organic) or "linear" (buzzy synth)
+    tract_mode: str = "cascade"  # "cascade" (Fant/Klatt physical tube) or "parallel" (retro synth)
+    jitter_std: float = 0.0025  # Subtle 0.25% organic pitch micro-variation
+    vtln_warp: float = 1.08  # Recommended VTLN warp matching this tract length
 
 
 VOCAL_PROFILES: dict[str, VocalAnatomy] = {
-    "baseline_v2": VocalAnatomy(),
-    "smooth_phase": VocalAnatomy(
+    "natural_mid": VocalAnatomy(),
+    "retro_parallel": VocalAnatomy(
+        f0_min_hz=195.0,
+        f0_max_hz=380.0,
+        bw1_hz=70.0,
+        bw2_hz=105.0,
+        bw3_hz=155.0,
+        bw4_hz=220.0,
+        rolloff_min=1.35,
+        rolloff_max=2.15,
+        noise_gain=0.28,
+        phase_mode="linear",
+        tract_mode="parallel",
+        jitter_std=0.0,
+        vtln_warp=1.12,
+    ),
+    "warm_human": VocalAnatomy(
+        f0_min_hz=140.0,
+        f0_max_hz=285.0,
+        f1_min_hz=255.0,
+        f1_max_hz=940.0,
+        f2_min_hz=800.0,
+        f2_max_hz=2680.0,
+        f3_min_hz=2150.0,
+        f3_max_hz=3600.0,
+        bw1_hz=105.0,
+        bw2_hz=145.0,
+        bw3_hz=205.0,
+        bw4_hz=275.0,
+        inertia_ms=16.0,
+        rolloff_min=1.80,
+        rolloff_max=2.60,
+        noise_gain=0.22,
+        phase_mode="schroeder",
+        tract_mode="cascade",
+        jitter_std=0.003,
+        vtln_warp=1.00,
+    ),
+    "soft_child": VocalAnatomy(
+        f0_min_hz=235.0,
+        f0_max_hz=435.0,
+        f1_min_hz=330.0,
+        f1_max_hz=1160.0,
+        f2_min_hz=1020.0,
+        f2_max_hz=3250.0,
+        f3_min_hz=2500.0,
+        f3_max_hz=4150.0,
+        bw1_hz=95.0,
+        bw2_hz=135.0,
+        bw3_hz=195.0,
+        bw4_hz=265.0,
+        inertia_ms=14.0,
         rolloff_min=1.75,
         rolloff_max=2.50,
         noise_gain=0.22,
         phase_mode="schroeder",
+        tract_mode="cascade",
+        jitter_std=0.0025,
+        vtln_warp=1.18,
     ),
-    "warm_natural": VocalAnatomy(
-        f0_min_hz=155.0,
-        f0_max_hz=315.0,
-        f1_min_hz=265.0,
-        f1_max_hz=960.0,
-        f2_min_hz=820.0,
-        f2_max_hz=2750.0,
-        f3_min_hz=2180.0,
-        f3_max_hz=3680.0,
+    "tiny_sprite": VocalAnatomy(
+        f0_min_hz=280.0,
+        f0_max_hz=500.0,
+        f1_min_hz=380.0,
+        f1_max_hz=1280.0,
+        f2_min_hz=1160.0,
+        f2_max_hz=3500.0,
+        f3_min_hz=2750.0,
+        f3_max_hz=4350.0,
+        bw1_hz=85.0,
+        bw2_hz=125.0,
+        bw3_hz=180.0,
+        bw4_hz=245.0,
+        inertia_ms=13.0,
+        rolloff_min=1.65,
+        rolloff_max=2.40,
+        noise_gain=0.24,
+        phase_mode="schroeder",
+        tract_mode="cascade",
+        jitter_std=0.002,
+        vtln_warp=1.26,
+    ),
+    "cozy_deep": VocalAnatomy(
+        f0_min_hz=105.0,
+        f0_max_hz=225.0,
+        f1_min_hz=240.0,
+        f1_max_hz=880.0,
+        f2_min_hz=760.0,
+        f2_max_hz=2480.0,
+        f3_min_hz=2050.0,
+        f3_max_hz=3400.0,
         bw1_hz=110.0,
         bw2_hz=155.0,
         bw3_hz=215.0,
         bw4_hz=285.0,
         inertia_ms=18.0,
-        rolloff_min=1.85,
-        rolloff_max=2.65,
-        noise_gain=0.22,
+        rolloff_min=1.90,
+        rolloff_max=2.70,
+        noise_gain=0.20,
         phase_mode="schroeder",
-        vtln_warp=1.04,
-    ),
-    "soft_child": VocalAnatomy(
-        f0_min_hz=220.0,
-        f0_max_hz=420.0,
-        f1_min_hz=330.0,
-        f1_max_hz=1150.0,
-        f2_min_hz=1000.0,
-        f2_max_hz=3200.0,
-        f3_min_hz=2500.0,
-        f3_max_hz=4100.0,
-        bw1_hz=100.0,
-        bw2_hz=140.0,
-        bw3_hz=200.0,
-        bw4_hz=270.0,
-        inertia_ms=16.0,
-        rolloff_min=1.80,
-        rolloff_max=2.55,
-        noise_gain=0.22,
-        phase_mode="schroeder",
-        vtln_warp=1.16,
-    ),
-    "tiny_sprite": VocalAnatomy(
-        f0_min_hz=265.0,
-        f0_max_hz=480.0,
-        f1_min_hz=380.0,
-        f1_max_hz=1250.0,
-        f2_min_hz=1150.0,
-        f2_max_hz=3450.0,
-        f3_min_hz=2750.0,
-        f3_max_hz=4300.0,
-        bw1_hz=90.0,
-        bw2_hz=125.0,
-        bw3_hz=180.0,
-        bw4_hz=245.0,
-        inertia_ms=15.0,
-        rolloff_min=1.70,
-        rolloff_max=2.45,
-        noise_gain=0.24,
-        phase_mode="schroeder",
-        vtln_warp=1.24,
-    ),
-    "mellow_buddy": VocalAnatomy(
-        f0_min_hz=120.0,
-        f0_max_hz=255.0,
-        f1_min_hz=250.0,
-        f1_max_hz=900.0,
-        f2_min_hz=780.0,
-        f2_max_hz=2550.0,
-        f3_min_hz=2100.0,
-        f3_max_hz=3500.0,
-        bw1_hz=115.0,
-        bw2_hz=160.0,
-        bw3_hz=220.0,
-        bw4_hz=290.0,
-        inertia_ms=20.0,
-        rolloff_min=1.95,
-        rolloff_max=2.75,
-        noise_gain=0.19,
-        phase_mode="schroeder",
-        vtln_warp=0.96,
+        tract_mode="cascade",
+        jitter_std=0.003,
+        vtln_warp=0.92,
     ),
 }
 
@@ -145,9 +161,9 @@ VOCAL_PROFILES: dict[str, VocalAnatomy] = {
 class MuscleInertiaFilter(nn.Module):
     """Differentiable short articulatory smoother preventing clicks while preserving crisp stops."""
 
-    def __init__(self, frame_rate_hz: float = 100.0, inertia_ms: float = 16.0) -> None:
+    def __init__(self, frame_rate_hz: float = 200.0, inertia_ms: float = 14.0) -> None:
         super().__init__()
-        kernel_frames = max(3, int(round((inertia_ms / 1000.0) * frame_rate_hz * 2.0)))
+        kernel_frames = max(3, int(round((inertia_ms / 1000.0) * frame_rate_hz * 1.8)))
         if kernel_frames % 2 == 0:
             kernel_frames += 1
         t = torch.linspace(-1.8, 1.8, kernel_frames)
@@ -164,8 +180,22 @@ class MuscleInertiaFilter(nn.Module):
         return smoothed.transpose(1, 2)
 
 
+def _klatt_resonator_mag(
+    f_h: torch.Tensor, f_c: torch.Tensor, bw_hz: float, sample_rate: float
+) -> torch.Tensor:
+    """Exact 2nd-order digital Klatt all-pole resonator magnitude |H(e^jw)| (DC gain = 1)."""
+    r = math.exp(-math.pi * bw_hz / sample_rate)
+    two_pi_inv_fs = (2.0 * math.pi) / sample_rate
+    w = f_h * two_pi_inv_fs
+    theta = f_c * two_pi_inv_fs
+    num = 1.0 - 2.0 * r * torch.cos(theta) + r * r
+    d1 = 1.0 - 2.0 * r * torch.cos(w - theta) + r * r
+    d2 = 1.0 - 2.0 * r * torch.cos(w + theta) + r * r
+    return num / torch.sqrt((d1 * d2).clamp_min(1e-8))
+
+
 class DifferentiableVocalTract(nn.Module):
-    """Hybrid Klatt 4-formant harmonic + 16-band DDSP filtered-noise differentiable vocal tract."""
+    """Cascaded-Klatt 4-formant harmonic + Exact-COLA 16-band DDSP filtered-noise vocal tract."""
 
     def __init__(self, anatomy: VocalAnatomy | None = None) -> None:
         super().__init__()
@@ -179,7 +209,6 @@ class DifferentiableVocalTract(nn.Module):
         self.register_buffer("harmonics", harmonics)
         self.harmonics: torch.Tensor
 
-        # Fixed harmonic phase offsets: linear (buzzy pulse) vs Schroeder (smooth dispersed phase)
         if self.anatomy.phase_mode == "schroeder":
             idx = torch.arange(self.anatomy.num_harmonics, dtype=torch.float32)
             phase_offsets = math.pi * idx * (idx + 1.0) / float(self.anatomy.num_harmonics)
@@ -188,8 +217,8 @@ class DifferentiableVocalTract(nn.Module):
         self.register_buffer("phase_offsets", phase_offsets)
         self.phase_offsets: torch.Tensor
 
-        # STFT filterbank mapping 16 log-spaced consonant noise bands -> 129 FFT bins (n_fft=256)
-        self._noise_fft = 256
+        # Exact 75%-overlap COLA STFT (n_fft = 4 * frame_hop) -> zero 100 Hz ripple or edge spikes!
+        self._noise_fft = 4 * self.anatomy.frame_hop
         n_bins = self._noise_fft // 2 + 1
         freqs = torch.linspace(0.0, self.anatomy.sample_rate / 2.0, n_bins)
         edges = torch.logspace(math.log10(250.0), math.log10(7600.0), NUM_NOISE_BANDS + 2)
@@ -268,6 +297,7 @@ class DifferentiableVocalTract(nn.Module):
         *,
         neuromodulators: NeuromodulatorState | None = None,
         deterministic_noise: bool = True,
+        detach_f0_in_synth: bool = False,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         """Synthesize 16 kHz mono audio (B, T * hop) from (B, T, 24) vocal controls."""
         a = self.anatomy
@@ -283,7 +313,8 @@ class DifferentiableVocalTract(nn.Module):
                 x.unsqueeze(1), size=n_samples, mode="linear", align_corners=False
             ).squeeze(1)
 
-        f0_s = upsample(params["f0"])
+        f0_src = params["f0"].detach() if detach_f0_in_synth else params["f0"]
+        f0_s = upsample(f0_src)
         voicing_s = upsample(params["voicing"])
         f1_s = upsample(params["f1"])
         f2_s = upsample(params["f2"])
@@ -292,35 +323,69 @@ class DifferentiableVocalTract(nn.Module):
         nasal_s = upsample(params["nasal"])
         rolloff_s = upsample(params["rolloff"])
 
-        # 1. Phase-continuous voiced harmonic source shaped by 4 cascaded/resonant formants + nasal
-        dphase = (2.0 * math.pi * f0_s) / float(a.sample_rate)
+        # Subtle organic glottal micro-jitter (breaks robotic oscillator stiffness)
+        if a.jitter_std > 0.0:
+            gen_j = torch.Generator(device="cpu").manual_seed(4242)
+            j_coarse = torch.randn(bsz, 1, max(4, n_frames // 2), generator=gen_j).to(device)
+            jitter = F.interpolate(
+                j_coarse, size=n_samples, mode="linear", align_corners=False
+            ).squeeze(1)
+            f0_eff = f0_s * (1.0 + a.jitter_std * jitter)
+        else:
+            f0_eff = f0_s
+
+        dphase = (2.0 * math.pi * f0_eff) / float(a.sample_rate)
         base_phase = torch.cumsum(dphase, dim=-1)
 
         h = self.harmonics.view(1, -1, 1)  # (1, H, 1)
-        f_h = f0_s.unsqueeze(1) * h  # (B, H, N)
-        nyquist_mask = (f_h < 0.47 * a.sample_rate).float()
+        f_h = f0_eff.unsqueeze(1) * h  # (B, H, N)
+        # Smooth anti-aliasing rolloff near Nyquist (avoids hard step artifacts)
+        nyquist_mask = torch.sigmoid((0.46 * a.sample_rate - f_h) / 180.0)
 
         glottal = (h ** (-rolloff_s.unsqueeze(1))) * nyquist_mask
-        g1 = 1.0 / (((f_h - f1_s.unsqueeze(1)) / a.bw1_hz) ** 2 + 1.0)
-        g2 = 1.0 / (((f_h - f2_s.unsqueeze(1)) / a.bw2_hz) ** 2 + 1.0)
-        g3 = 1.0 / (((f_h - f3_s.unsqueeze(1)) / a.bw3_hz) ** 2 + 1.0)
-        g4 = 1.0 / (((f_h - f4_s.unsqueeze(1)) / a.bw4_hz) ** 2 + 1.0)
-        g_nasal = 1.0 / (((f_h - 265.0) / 55.0) ** 2 + 1.0)
+        fs = float(a.sample_rate)
 
-        oral_resp = 1.45 * g1 + 1.25 * g2 + 0.65 * g3 + 0.30 * g4
-        nasal_resp = nasal_s.unsqueeze(1) * 1.1 * g_nasal
-        amps = glottal * (oral_resp + nasal_resp)
+        if a.tract_mode == "cascade":
+            # True Fant/Klatt cascaded all-pole vocal tract + lip radiation (+6 dB/oct)
+            h1 = _klatt_resonator_mag(f_h, f1_s.unsqueeze(1), a.bw1_hz, fs)
+            h2 = _klatt_resonator_mag(f_h, f2_s.unsqueeze(1), a.bw2_hz, fs)
+            h3 = _klatt_resonator_mag(f_h, f3_s.unsqueeze(1), a.bw3_hz, fs)
+            h4 = _klatt_resonator_mag(f_h, f4_s.unsqueeze(1), a.bw4_hz, fs)
+            lip_rad = torch.sin((math.pi * f_h / fs).clamp(max=math.pi * 0.49)) * 2.2
+            cascade = (h1 * h2 * h3 * h4 * lip_rad).clamp(max=28.0)
+            # Soft log-compressed peak stabilization so adjacent formants never explode amplitude
+            oral_resp = cascade / (1.0 + 0.08 * cascade)
+            g_nasal = _klatt_resonator_mag(
+                f_h, torch.full_like(f1_s.unsqueeze(1), 265.0), 65.0, fs
+            ).clamp(max=6.0)
+            amps = glottal * (
+                oral_resp * (1.0 - 0.35 * nasal_s.unsqueeze(1))
+                + nasal_s.unsqueeze(1) * 0.75 * g_nasal
+            )
+            # Normalize per-sample harmonic RMS so vowel loudness tracks voicing smoothly
+            rms_scale = torch.sqrt((amps**2).sum(dim=1, keepdim=True).clamp_min(1e-4))
+            amps = amps / (0.65 + 0.55 * rms_scale)
+        else:
+            g1 = 1.0 / (((f_h - f1_s.unsqueeze(1)) / a.bw1_hz) ** 2 + 1.0)
+            g2 = 1.0 / (((f_h - f2_s.unsqueeze(1)) / a.bw2_hz) ** 2 + 1.0)
+            g3 = 1.0 / (((f_h - f3_s.unsqueeze(1)) / a.bw3_hz) ** 2 + 1.0)
+            g4 = 1.0 / (((f_h - f4_s.unsqueeze(1)) / a.bw4_hz) ** 2 + 1.0)
+            g_nasal = 1.0 / (((f_h - 265.0) / 55.0) ** 2 + 1.0)
+            oral_resp = 1.45 * g1 + 1.25 * g2 + 0.65 * g3 + 0.30 * g4
+            amps = glottal * (oral_resp + nasal_s.unsqueeze(1) * 1.1 * g_nasal)
 
         phases = base_phase.unsqueeze(1) * h + self.phase_offsets.view(1, -1, 1)
         voiced = (amps * torch.sin(phases)).sum(dim=1)
-        voiced = voiced * (voicing_s**1.4) * a.voiced_gain
+        voiced = voiced * (voicing_s**1.35) * a.voiced_gain
 
-        # 2. 16-band DDSP filtered noise via differentiable STFT/ISTFT (crisp consonant bursts)
+        # 2. Exact-COLA 16-band DDSP filtered noise with silent edge padding (ZERO onset spikes!)
+        pad_s = self._noise_fft
+        total_noise_s = n_samples + 2 * pad_s
         if deterministic_noise:
             gen = torch.Generator(device="cpu").manual_seed(1337)
-            white = torch.randn(bsz, n_samples, generator=gen).to(device)
+            white = torch.randn(bsz, total_noise_s, generator=gen).to(device)
         else:
-            white = torch.randn(bsz, n_samples, device=device)
+            white = torch.randn(bsz, total_noise_s, device=device)
 
         noise_spec = torch.stft(
             white,
@@ -329,27 +394,29 @@ class DifferentiableVocalTract(nn.Module):
             win_length=self._noise_fft,
             window=self.noise_window,
             return_complex=True,
-        )  # (B, 129, T_stft)
+        )
         t_stft = noise_spec.shape[-1]
-        # Map (B, T, 16) -> (B, 129, T_stft) spectral filter envelope
-        band_gains = params["noise_bands"].transpose(1, 2)  # (B, 16, T)
-        band_gains = F.interpolate(band_gains, size=t_stft, mode="linear", align_corners=False)
-        bin_gains = torch.matmul(self.noise_band_mat.T.unsqueeze(0), band_gains)  # (B, 129, T_stft)
+        pad_frames = pad_s // a.frame_hop
+        band_gains_raw = params["noise_bands"].transpose(1, 2)  # (B, 16, T)
+        band_gains_pad = F.pad(band_gains_raw, (pad_frames, pad_frames), mode="constant", value=0.0)
+        band_gains = F.interpolate(band_gains_pad, size=t_stft, mode="linear", align_corners=False)
+        bin_gains = torch.matmul(self.noise_band_mat.T.unsqueeze(0), band_gains)
         shaped_spec = noise_spec * (bin_gains**1.6) * a.noise_gain
-        noise_audio = torch.istft(
+        noise_padded = torch.istft(
             shaped_spec,
             n_fft=self._noise_fft,
             hop_length=a.frame_hop,
             win_length=self._noise_fft,
             window=self.noise_window,
-            length=n_samples,
+            length=total_noise_s,
         )
+        noise_audio = noise_padded[:, pad_s : pad_s + n_samples]
 
         audio = voiced + noise_audio
 
-        fade_len = min(int(0.010 * a.sample_rate), n_samples // 4)
+        fade_len = min(int(0.015 * a.sample_rate), n_samples // 4)
         if fade_len > 1:
-            ramp = torch.linspace(0.0, 1.0, fade_len, device=device)
+            ramp = 0.5 * (1.0 - torch.cos(torch.linspace(0.0, math.pi, fade_len, device=device)))
             env = torch.ones(n_samples, device=device)
             env[:fade_len] = ramp
             env[-fade_len:] = torch.flip(ramp, dims=[0])

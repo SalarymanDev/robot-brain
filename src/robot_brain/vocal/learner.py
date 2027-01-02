@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from robot_brain.schemas.modulation import NeuromodulatorState
 from robot_brain.vocal.audio_io import load_wav, save_wav
-from robot_brain.vocal.features import vocal_imitation_loss
+from robot_brain.vocal.features import extract_pitch_and_voicing, vocal_imitation_loss
 from robot_brain.vocal.motor_net import VocalMotorNet, _mod_tensor
 from robot_brain.vocal.tract import NUM_MUSCLES, DifferentiableVocalTract, VocalAnatomy
 
@@ -121,7 +121,7 @@ class VocalTargetStore:
 def make_synthetic_speech_targets(
     store: VocalTargetStore,
     *,
-    num_frames: int = 75,
+    num_frames: int = 150,
 ) -> list[VocalTarget]:
     """Generate 3 distinct adult-pitched synthetic vocal targets ('hello', 'boop', 'mug').
 
@@ -199,7 +199,7 @@ class VocalLearner:
         self,
         label: str,
         *,
-        num_frames: int = 75,
+        num_frames: int = 150,
         neuromodulators: NeuromodulatorState | None = None,
         babble_std: float = 0.0,
         seed: int | None = None,
@@ -244,14 +244,20 @@ class VocalLearner:
             )
 
         device = next(self.motor_net.parameters()).device
-        hop = self.tract.anatomy.frame_hop
-        loaded: list[tuple[VocalTarget, torch.Tensor, torch.Tensor, int]] = []
+        anat = self.tract.anatomy
+        hop = anat.frame_hop
+        loaded: list[
+            tuple[VocalTarget, torch.Tensor, torch.Tensor, int, torch.Tensor, torch.Tensor]
+        ] = []
         for t in targets:
             wav = store.load_target_audio(t).to(device)
-            n_frames = max(15, min(200, wav.shape[-1] // hop))
-            wav = wav[: n_frames * hop]
+            n_frames = max(20, min(400, wav.shape[-1] // hop))
+            wav = wav[: n_frames * hop].unsqueeze(0)
+            t_f0, t_v, _ = extract_pitch_and_voicing(
+                wav, sample_rate=anat.sample_rate, frame_hop=hop
+            )
             c_vec = torch.tensor(t.concept_vec, dtype=torch.float32, device=device).unsqueeze(0)
-            loaded.append((t, c_vec, wav.unsqueeze(0), n_frames))
+            loaded.append((t, c_vec, wav, n_frames, t_f0, t_v))
 
         neutral_m = _mod_tensor(None, device).unsqueeze(0)
 
@@ -259,11 +265,22 @@ class VocalLearner:
             per_lbl: dict[str, float] = {}
             total_val = 0.0
             with torch.no_grad():
-                for t, c_vec, wav, n_frames in loaded:
+                for t, c_vec, wav, n_frames, t_f0, t_v in loaded:
                     muscles = self.motor_net(c_vec, neutral_m, n_frames)
-                    synth, _ = self.tract(muscles, deterministic_noise=True)
+                    synth, params = self.tract(muscles, deterministic_noise=True)
                     warp = vtln_warp_override if vtln_warp_override is not None else t.vtln_warp
-                    loss, _ = vocal_imitation_loss(synth, wav, target_vtln_warp=warp)
+                    loss, _ = vocal_imitation_loss(
+                        synth,
+                        wav,
+                        sample_rate=anat.sample_rate,
+                        target_vtln_warp=warp,
+                        synth_params=params,
+                        target_f0_hz=t_f0,
+                        target_voicing=t_v,
+                        anatomy_f0_min_hz=anat.f0_min_hz,
+                        anatomy_f0_max_hz=anat.f0_max_hz,
+                        frame_hop=hop,
+                    )
                     val = float(loss.item())
                     per_lbl[t.label] = val
                     total_val += val
@@ -279,13 +296,26 @@ class VocalLearner:
         for _ in range(steps):
             opt.zero_grad()
             batch_loss = torch.tensor(0.0, device=device)
-            for t, c_vec, wav, n_frames in loaded:
+            for t, c_vec, wav, n_frames, t_f0, t_v in loaded:
                 muscles = self.motor_net(c_vec, neutral_m, n_frames)
-                synth, _ = self.tract(muscles, deterministic_noise=True)
+                synth, params = self.tract(
+                    muscles, deterministic_noise=True, detach_f0_in_synth=True
+                )
                 warp = vtln_warp_override if vtln_warp_override is not None else t.vtln_warp
-                loss, _ = vocal_imitation_loss(synth, wav, target_vtln_warp=warp)
-                # Light effort regularizer (keep consonants crisp!)
-                effort = ((muscles[:, 1:, :6] - muscles[:, :-1, :6]) ** 2).mean() * 0.03
+                loss, _ = vocal_imitation_loss(
+                    synth,
+                    wav,
+                    sample_rate=anat.sample_rate,
+                    target_vtln_warp=warp,
+                    synth_params=params,
+                    target_f0_hz=t_f0,
+                    target_voicing=t_v,
+                    anatomy_f0_min_hz=anat.f0_min_hz,
+                    anatomy_f0_max_hz=anat.f0_max_hz,
+                    frame_hop=hop,
+                )
+                # Light effort regularizer (keep consonants crisp, vowels smooth!)
+                effort = ((muscles[:, 1:, :6] - muscles[:, :-1, :6]) ** 2).mean() * 0.04
                 batch_loss = batch_loss + t.dopamine_weight * (loss + effort)
             batch_loss = batch_loss / float(len(loaded))
             batch_loss.backward()  # type: ignore[no-untyped-call]

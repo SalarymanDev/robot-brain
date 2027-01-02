@@ -24,7 +24,10 @@ from robot_brain.vocal import (
 def test_vocal_tract_enforces_fixed_anatomy_bounds_and_smooth_inertia() -> None:
     anatomy = VocalAnatomy()
     tract = DifferentiableVocalTract(anatomy)
-    inertia = MuscleInertiaFilter(frame_rate_hz=100.0, inertia_ms=anatomy.inertia_ms)
+    inertia = MuscleInertiaFilter(
+        frame_rate_hz=anatomy.sample_rate / anatomy.frame_hop,
+        inertia_ms=anatomy.inertia_ms,
+    )
 
     # Sharp step impulse in muscle controls must be smoothed by physical muscle inertia
     step = torch.zeros(1, 50, NUM_MUSCLES)
@@ -59,7 +62,7 @@ def test_wav_roundtrip_and_target_store_persistence(tmp_path: Path) -> None:
 
     wav = store.load_target_audio(targets[0])
     assert wav.ndim == 1
-    assert wav.shape[0] == 40 * 160
+    assert wav.shape[0] == 40 * VocalAnatomy().frame_hop
     assert torch.all(torch.isfinite(wav))
 
     copy_path = save_wav(tmp_path / "copy.wav", wav)
@@ -70,7 +73,7 @@ def test_wav_roundtrip_and_target_store_persistence(tmp_path: Path) -> None:
 def test_babble_to_imitation_differentiable_training_converges(tmp_path: Path) -> None:
     torch.manual_seed(42)
     store = VocalTargetStore(tmp_path / "targets")
-    make_synthetic_speech_targets(store, num_frames=45)
+    make_synthetic_speech_targets(store, num_frames=80)
 
     learner = VocalLearner(lr=2.5e-2)
     report = learner.train_on_store(store, steps=60)
@@ -81,11 +84,11 @@ def test_babble_to_imitation_differentiable_training_converges(tmp_path: Path) -
 
     # Checkpoint save & reload preserves exact synthesis output
     ckpt = learner.save_checkpoint(tmp_path / "vocal_motor.pt")
-    before_reload = learner.synthesize_label("hello", num_frames=45)
+    before_reload = learner.synthesize_label("hello", num_frames=80)
 
     learner2 = VocalLearner()
     learner2.load_checkpoint(ckpt)
-    after_reload = learner2.synthesize_label("hello", num_frames=45)
+    after_reload = learner2.synthesize_label("hello", num_frames=80)
     assert torch.allclose(before_reload, after_reload, atol=1e-5)
 
 

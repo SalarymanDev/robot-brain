@@ -56,8 +56,10 @@ class VocalMotorNet(nn.Module):
         self.norm1 = nn.GroupNorm(8, hidden_dim)
         self.conv2 = nn.Conv1d(hidden_dim, hidden_dim, kernel_size=5, padding=4, dilation=2)
         self.norm2 = nn.GroupNorm(8, hidden_dim)
-        self.conv3 = nn.Conv1d(hidden_dim, hidden_dim, kernel_size=3, padding=1)
+        self.conv3 = nn.Conv1d(hidden_dim, hidden_dim, kernel_size=5, padding=8, dilation=4)
         self.norm3 = nn.GroupNorm(8, hidden_dim)
+        self.conv4 = nn.Conv1d(hidden_dim, hidden_dim, kernel_size=3, padding=1)
+        self.norm4 = nn.GroupNorm(8, hidden_dim)
         self.out_proj = nn.Conv1d(hidden_dim, NUM_MUSCLES, kernel_size=1)
 
         # Warm creature-voice initial bias: centered pitch/formants, moderate voicing, soft noise
@@ -89,6 +91,7 @@ class VocalMotorNet(nn.Module):
         x = x + F.gelu(self.norm1(self.conv1(x)))
         x = x + F.gelu(self.norm2(self.conv2(x)))
         x = x + F.gelu(self.norm3(self.conv3(x)))
+        x = x + F.gelu(self.norm4(self.conv4(x)))
         out = torch.sigmoid(self.out_proj(x).transpose(1, 2))
         return out
 

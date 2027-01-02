@@ -8,20 +8,17 @@
 
 If a neural network outputs raw waveforms or unconstrained audio tokens, early exploration sounds like digital static or jumps erratically between random speakers. Biological vocal learners stay coherent because of three physical invariants built directly into `src/robot_brain/vocal/tract.py`:
 
-1. **Frozen Anatomy (`VocalAnatomy` — LOOI's Voice DNA):**
-   - Fixed fundamental pitch bounds: $f_0 \in [195\text{ Hz}, 380\text{ Hz}]$ with 36 phase-continuous harmonics—small and bright enough to sound distinctly cute/creature-like while keeping harmonics dense enough to clearly resolve $F_1/F_2$ vowel formants.
-   - Hybrid **Klatt 4-formant + nasal resonator + 16-band DDSP filtered-noise** tract:
-     - Voiced harmonic source shaped by 4 oral formants ($F_1$–$F_4$), a fixed nasal resonance (~265 Hz) for `m/n/ng`, and controllable glottal spectral tilt.
-     - 16 log-spaced differentiable STFT/ISTFT noise bands (250 Hz–7.6 kHz) for crisp plosive bursts and fricatives (`p/b/t/d/k/g/f/s/sh/h`).
-   - `VocalMotorNet` is a lightweight temporal Conv1D trajectory decoder (`< 500 KB`) that outputs **24 continuous muscle controls per 10 ms frame**. Every possible muscle command stays inside LOOI's own unmistakable voice.
+1. **Frozen Anatomy (`VocalAnatomy` & `VOCAL_PROFILES` — LOOI's Voice DNA):**
+   - Fixed fundamental pitch bounds (default `natural_mid`: $f_0 \in [175\text{ Hz}, 345\text{ Hz}]$ with 44 harmonics; plus named presets `warm_human`, `soft_child`, `tiny_sprite`, `cozy_deep`, `retro_parallel`).
+   - Hybrid **Fant/Klatt cascaded 4-formant + lip-radiation + nasal resonator + Exact-COLA 16-band DDSP filtered-noise** tract running at **5 ms frames (`200 Hz`)**:
+     - Voiced harmonic source with Schroeder phase dispersion and subtle `0.25%` organic micro-jitter shaped by cascaded 2nd-order digital Klatt all-pole formants ($F_1$–$F_4$), lip radiation (`+6 dB/oct`), and nasal coupling (~265 Hz).
+     - 16 log-spaced differentiable STFT/ISTFT noise bands (`n_fft=320`, 75% overlap exact COLA + silent edge padding for zero onset spikes) for crisp plosives and fricatives (`p/b/t/d/k/g/f/s/sh/h`).
+   - `VocalMotorNet` is a lightweight 4-stage dilated Conv1D trajectory decoder (`< 650 KB`) that outputs **24 continuous muscle controls per 5 ms frame**. Every possible muscle command stays inside LOOI's own unmistakable voice.
 2. **Physical Muscle Inertia (`MuscleInertiaFilter`):**
-   - Smooth differentiable depthwise Gaussian filter (~16 ms time constant) prevents waveform clicks and jitter while remaining fast enough for crisp 20–40 ms consonant stops and plosive releases.
-3. **Multi-Resolution STFT + Piecewise VTLN Imitation Loss (`features.py`):**
-   - When you speak near LOOI in an adult voice, `vocal_imitation_loss` applies **piecewise Vocal-Tract Length Normalization** (`vtln_warp = 1.12` on vowel formants `< 3.4 kHz` while preserving high-frequency consonant bands) across **3 STFT resolutions** (`128/32`, `512/128`, `1024/256` — capturing 8 ms consonant bursts alongside 64 ms harmonic formants):
-     - Multi-resolution VTLN log-mel L1 + spectral convergence,
-     - Normalized syllable rhythm (RMS energy envelope), and
-     - Relative intonation contour (zero-mean pitch-band centroid trajectory).
-   - Result: LOOI imitates your words, cadence, and consonants **inside its own coherent creature voice**, rather than cloning an adult speaker.
+   - Smooth differentiable depthwise Gaussian filter (~14 ms time constant) prevents waveform clicks and jitter while preserving crisp 15–30 ms consonant stops and plosive releases.
+3. **Multi-Resolution STFT + Piecewise VTLN + Direct `f0`/Voicing Supervision (`features.py`):**
+   - When you speak near LOOI in an adult voice, `extract_pitch_and_voicing` runs a zero-dependency local autocorrelation tracker to extract your natural pitch melody and voicing breaks, then maps your median pitch smoothly into LOOI's anatomy register (with `f0` detached from chaotic STFT phase gradients so every profile tracks expressive intonation without rail-slamming).
+   - Combined with 3-scale multi-resolution STFT (`128/32`, `512/128`, `1024/256`), piecewise VTLN warping on vowel formants (`< 3.4 kHz`), and a voiced-vowel noise hygiene term so vowels stay pure and non-static while consonants stay crisp.
 4. **Neuromodulator Coupling:**
    - Dopamine brightens harmonics and lifts intonation; startle tightens pitch tension; boredom/sleep softens voicing and lowers energy.
 
@@ -47,8 +44,8 @@ uv run robot-brain vocal record --label "mug"   --seconds 1.0
 uv run robot-brain vocal add-target --label "hello" --wav ~/Desktop/hello.wav
 
 # 3. Train VocalMotorNet via differentiable backprop through the vocal tract
-#    (use --synthetic if you haven't recorded clips yet!)
-uv run robot-brain vocal train --synthetic --steps 220 --play
+#    (use --profile warm_human|soft_child|tiny_sprite|cozy_deep|natural_mid|retro_parallel)
+uv run robot-brain vocal --profile soft_child train --synthetic --steps 220 --play
 ```
 
 Training saves `<label>_before.wav` and `<label>_after.wav` side-by-side in `~/.local/share/robot-brain/vocal_samples/` and persists the learned checkpoint to `~/.local/share/robot-brain/checkpoints/vocal_motor.pt`.
