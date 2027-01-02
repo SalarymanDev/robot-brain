@@ -9,7 +9,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from robot_brain.schemas.modulation import NeuromodulatorState
-from robot_brain.vocal.tract import NUM_MUSCLES
+from robot_brain.vocal.tract import NUM_EQ_BANDS, NUM_MUSCLES
 
 
 def _mod_tensor(mods: NeuromodulatorState | None, device: torch.device) -> torch.Tensor:
@@ -52,24 +52,33 @@ class VocalMotorNet(nn.Module):
         in_dim = concept_dim + 6 + time_dim
 
         self.in_proj = nn.Linear(in_dim, hidden_dim)
-        self.conv1 = nn.Conv1d(hidden_dim, hidden_dim, kernel_size=5, padding=2)
+        self.conv1 = nn.Conv1d(
+            hidden_dim, hidden_dim, kernel_size=5, padding=2, padding_mode="replicate"
+        )
         self.norm1 = nn.GroupNorm(8, hidden_dim)
-        self.conv2 = nn.Conv1d(hidden_dim, hidden_dim, kernel_size=5, padding=4, dilation=2)
+        self.conv2 = nn.Conv1d(
+            hidden_dim, hidden_dim, kernel_size=5, padding=4, dilation=2, padding_mode="replicate"
+        )
         self.norm2 = nn.GroupNorm(8, hidden_dim)
-        self.conv3 = nn.Conv1d(hidden_dim, hidden_dim, kernel_size=5, padding=8, dilation=4)
+        self.conv3 = nn.Conv1d(
+            hidden_dim, hidden_dim, kernel_size=5, padding=8, dilation=4, padding_mode="replicate"
+        )
         self.norm3 = nn.GroupNorm(8, hidden_dim)
-        self.conv4 = nn.Conv1d(hidden_dim, hidden_dim, kernel_size=3, padding=1)
+        self.conv4 = nn.Conv1d(
+            hidden_dim, hidden_dim, kernel_size=3, padding=1, padding_mode="replicate"
+        )
         self.norm4 = nn.GroupNorm(8, hidden_dim)
         self.out_proj = nn.Conv1d(hidden_dim, NUM_MUSCLES, kernel_size=1)
 
-        # Warm creature-voice initial bias: centered pitch/formants, moderate voicing, soft noise
+        # Warm creature-voice initial bias: neutral EQ, moderate voicing, very quiet initial noise
         with torch.no_grad():
             bias = torch.zeros(NUM_MUSCLES)
             bias[0] = -0.1  # pitch_rel ~0.47
             bias[1] = 0.2  # voicing audible on day-1 babble
             bias[6] = -1.2  # subtle nasal
             bias[7] = -0.4  # warm glottal tilt
-            bias[8:] = -2.2  # quiet initial frication noise
+            bias[8 : 8 + NUM_EQ_BANDS] = 0.0  # neutral 0 dB harmonic EQ
+            bias[8 + NUM_EQ_BANDS :] = -3.0  # quiet initial frication noise
             self.out_proj.bias.copy_(bias)  # type: ignore[union-attr]
 
     def forward(
@@ -125,5 +134,5 @@ class VocalMotorNet(nn.Module):
             coarse, size=num_frames, mode="linear", align_corners=False
         ).transpose(1, 2)
         # Keep unvoiced consonant bands gentle during playful babbling
-        smooth_noise[..., 8:] *= 0.25
+        smooth_noise[..., 8 + NUM_EQ_BANDS :] *= 0.20
         return (base + smooth_noise).clamp(0.0, 1.0)

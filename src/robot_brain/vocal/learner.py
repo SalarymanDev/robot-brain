@@ -150,7 +150,8 @@ def make_synthetic_speech_targets(
     m_hello[0, :, 3] = 0.80 * (1.0 - t) + 0.15 * t  # F2 ("eh" -> "oh")
     m_hello[0, :, 4] = 0.55
     m_hello[0, :, 5] = 0.50
-    m_hello[0, :, 14:18] = (0.55 * torch.exp(-((t - 0.10) ** 2) / 0.008)).unsqueeze(-1)
+    m_hello[0, :, 8:16] = 0.5
+    m_hello[0, :, 22:26] = (0.55 * torch.exp(-((t - 0.10) ** 2) / 0.008)).unsqueeze(-1)
 
     # 2) "boop": single bouncy short pop with falling tail
     m_boop = torch.zeros(1, num_frames, NUM_MUSCLES)
@@ -160,7 +161,8 @@ def make_synthetic_speech_targets(
     m_boop[0, :, 3] = 0.12
     m_boop[0, :, 4] = 0.30
     m_boop[0, :, 5] = 0.40
-    m_boop[0, :, 10:15] = (0.40 * torch.exp(-((t - 0.22) ** 2) / 0.004)).unsqueeze(-1)
+    m_boop[0, :, 8:16] = 0.5
+    m_boop[0, :, 18:23] = (0.40 * torch.exp(-((t - 0.22) ** 2) / 0.004)).unsqueeze(-1)
 
     # 3) "mug": warm low-to-mid single open syllable ("m-AH-g")
     m_mug = torch.zeros(1, num_frames, NUM_MUSCLES)
@@ -171,6 +173,7 @@ def make_synthetic_speech_targets(
     m_mug[0, :, 4] = 0.45
     m_mug[0, :, 5] = 0.50
     m_mug[0, :, 6] = 0.70 * torch.exp(-((t - 0.22) ** 2) / 0.012)  # opening "m" nasal murmur
+    m_mug[0, :, 8:16] = 0.5
 
     created: list[VocalTarget] = []
     with torch.no_grad():

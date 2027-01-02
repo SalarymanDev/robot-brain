@@ -11,11 +11,14 @@ import torch.nn.functional as F
 
 from robot_brain.schemas.modulation import NeuromodulatorState
 
+NUM_EQ_BANDS = 8
 NUM_NOISE_BANDS = 16
 # Controls per 5 ms frame:
 #   0: pitch_rel, 1: voicing, 2: f1, 3: f2, 4: f3, 5: f4,
-#   6: nasal_amp, 7: glottal_tilt, 8..23: 16-band DDSP consonant/fricative noise gains
-NUM_MUSCLES = 8 + NUM_NOISE_BANDS
+#   6: nasal_amp, 7: glottal_tilt,
+#   8..15: 8-band bounded (+/-5 dB) smooth vocal-tract harmonic EQ (liquids/nasals/warmth),
+#   16..31: 16-band Exact-COLA DDSP consonant/fricative noise gains
+NUM_MUSCLES = 8 + NUM_EQ_BANDS + NUM_NOISE_BANDS
 
 
 @dataclass(frozen=True)
@@ -42,11 +45,11 @@ class VocalAnatomy:
     inertia_ms: float = 14.0
     rolloff_min: float = 1.65  # Brightest glottal harmonic rolloff (tilt = 1)
     rolloff_max: float = 2.45  # Warmest glottal harmonic rolloff (tilt = 0)
-    voiced_gain: float = 0.48
-    noise_gain: float = 0.24
+    voiced_gain: float = 0.54
+    noise_gain: float = 0.15
     phase_mode: str = "schroeder"  # "schroeder" (smooth organic) or "linear" (buzzy synth)
     tract_mode: str = "cascade"  # "cascade" (Fant/Klatt physical tube) or "parallel" (retro synth)
-    jitter_std: float = 0.0025  # Subtle 0.25% organic pitch micro-variation
+    jitter_std: float = 0.003  # Subtle 0.3% organic pitch micro-variation
     vtln_warp: float = 1.08  # Recommended VTLN warp matching this tract length
 
 
@@ -61,7 +64,7 @@ VOCAL_PROFILES: dict[str, VocalAnatomy] = {
         bw4_hz=220.0,
         rolloff_min=1.35,
         rolloff_max=2.15,
-        noise_gain=0.28,
+        noise_gain=0.18,
         phase_mode="linear",
         tract_mode="parallel",
         jitter_std=0.0,
@@ -83,10 +86,10 @@ VOCAL_PROFILES: dict[str, VocalAnatomy] = {
         inertia_ms=16.0,
         rolloff_min=1.80,
         rolloff_max=2.60,
-        noise_gain=0.22,
+        noise_gain=0.14,
         phase_mode="schroeder",
         tract_mode="cascade",
-        jitter_std=0.003,
+        jitter_std=0.0035,
         vtln_warp=1.00,
     ),
     "soft_child": VocalAnatomy(
@@ -105,10 +108,10 @@ VOCAL_PROFILES: dict[str, VocalAnatomy] = {
         inertia_ms=14.0,
         rolloff_min=1.75,
         rolloff_max=2.50,
-        noise_gain=0.22,
+        noise_gain=0.14,
         phase_mode="schroeder",
         tract_mode="cascade",
-        jitter_std=0.0025,
+        jitter_std=0.003,
         vtln_warp=1.18,
     ),
     "tiny_sprite": VocalAnatomy(
@@ -127,10 +130,10 @@ VOCAL_PROFILES: dict[str, VocalAnatomy] = {
         inertia_ms=13.0,
         rolloff_min=1.65,
         rolloff_max=2.40,
-        noise_gain=0.24,
+        noise_gain=0.15,
         phase_mode="schroeder",
         tract_mode="cascade",
-        jitter_std=0.002,
+        jitter_std=0.0025,
         vtln_warp=1.26,
     ),
     "cozy_deep": VocalAnatomy(
@@ -149,10 +152,10 @@ VOCAL_PROFILES: dict[str, VocalAnatomy] = {
         inertia_ms=18.0,
         rolloff_min=1.90,
         rolloff_max=2.70,
-        noise_gain=0.20,
+        noise_gain=0.13,
         phase_mode="schroeder",
         tract_mode="cascade",
-        jitter_std=0.003,
+        jitter_std=0.0035,
         vtln_warp=0.92,
     ),
 }
@@ -210,12 +213,19 @@ class DifferentiableVocalTract(nn.Module):
         self.harmonics: torch.Tensor
 
         if self.anatomy.phase_mode == "schroeder":
+            # Disperse phases strongly over the dominant vocal harmonics (1..12) so they never
+            # align into a sharp buzzy glottal spike every pitch period.
             idx = torch.arange(self.anatomy.num_harmonics, dtype=torch.float32)
-            phase_offsets = math.pi * idx * (idx + 1.0) / float(self.anatomy.num_harmonics)
+            phase_offsets = math.pi * idx * (idx + 1.0) / 11.0
         else:
             phase_offsets = torch.linspace(0.0, math.pi * 0.75, self.anatomy.num_harmonics)
         self.register_buffer("phase_offsets", phase_offsets)
         self.phase_offsets: torch.Tensor
+
+        # 8 log-spaced frequency centers (200 Hz .. 4800 Hz) for smooth bounded +/-5 dB tract EQ
+        eq_centers = torch.logspace(math.log10(200.0), math.log10(4800.0), NUM_EQ_BANDS)
+        self.register_buffer("eq_centers_log", torch.log(eq_centers))
+        self.eq_centers_log: torch.Tensor
 
         # Exact 75%-overlap COLA STFT (n_fft = 4 * frame_hop) -> zero 100 Hz ripple or edge spikes!
         self._noise_fft = 4 * self.anatomy.frame_hop
@@ -250,7 +260,8 @@ class DifferentiableVocalTract(nn.Module):
         f4_c = m[..., 5]
         nasal = m[..., 6]
         tilt = m[..., 7]
-        noise_bands = m[..., 8:]
+        eq_bands = m[..., 8 : 8 + NUM_EQ_BANDS]
+        noise_bands = m[..., 8 + NUM_EQ_BANDS :]
 
         pitch_shift = 0.0
         energy_scale = 1.0
@@ -288,6 +299,7 @@ class DifferentiableVocalTract(nn.Module):
             "f4": f4,
             "nasal": (nasal * energy_scale).clamp(0.0, 1.0),
             "rolloff": rolloff,
+            "eq_bands": eq_bands,
             "noise_bands": (noise_bands * energy_scale).clamp(0.0, 1.0),
         }
 
@@ -362,6 +374,19 @@ class DifferentiableVocalTract(nn.Module):
                 oral_resp * (1.0 - 0.35 * nasal_s.unsqueeze(1))
                 + nasal_s.unsqueeze(1) * 0.75 * g_nasal
             )
+            # Smooth bounded (+/-5 dB) residual vocal-tract EQ for natural liquids/nasals/warmth
+            eq_s = F.interpolate(
+                params["eq_bands"].transpose(1, 2),
+                size=n_samples,
+                mode="linear",
+                align_corners=False,
+            )  # (B, 8, N)
+            log_fh = torch.log(f_h.clamp_min(100.0)).unsqueeze(2)  # (B, H, 1, N)
+            c_log = self.eq_centers_log.view(1, 1, NUM_EQ_BANDS, 1)
+            w_eq = torch.exp(-0.5 * ((log_fh - c_log) / 0.38) ** 2)
+            w_eq = w_eq / w_eq.sum(dim=2, keepdim=True).clamp_min(1e-5)
+            eq_offset = (w_eq * (eq_s.unsqueeze(1) - 0.5)).sum(dim=2)
+            amps = amps * torch.exp(1.15 * eq_offset)
             # Normalize per-sample harmonic RMS so vowel loudness tracks voicing smoothly
             rms_scale = torch.sqrt((amps**2).sum(dim=1, keepdim=True).clamp_min(1e-4))
             amps = amps / (0.65 + 0.55 * rms_scale)
@@ -378,7 +403,7 @@ class DifferentiableVocalTract(nn.Module):
         voiced = (amps * torch.sin(phases)).sum(dim=1)
         voiced = voiced * (voicing_s**1.35) * a.voiced_gain
 
-        # 2. Exact-COLA 16-band DDSP filtered noise with silent edge padding (ZERO onset spikes!)
+        # 2. Exact-COLA 16-band DDSP filtered noise with smooth edge ramp (ZERO onset spikes!)
         pad_s = self._noise_fft
         total_noise_s = n_samples + 2 * pad_s
         if deterministic_noise:
@@ -398,10 +423,18 @@ class DifferentiableVocalTract(nn.Module):
         t_stft = noise_spec.shape[-1]
         pad_frames = pad_s // a.frame_hop
         band_gains_raw = params["noise_bands"].transpose(1, 2)  # (B, 16, T)
+        # Smooth 20 ms cosine ramp on noise gains BEFORE STFT masking (zero frame-0 step!)
+        edge_fr = min(5, n_frames // 4)
+        if edge_fr > 1:
+            e_ramp = 0.5 * (1.0 - torch.cos(torch.linspace(0.0, math.pi, edge_fr, device=device)))
+            n_env = torch.ones(n_frames, device=device)
+            n_env[:edge_fr] = e_ramp
+            n_env[-edge_fr:] = torch.flip(e_ramp, dims=[0])
+            band_gains_raw = band_gains_raw * n_env.view(1, 1, -1)
         band_gains_pad = F.pad(band_gains_raw, (pad_frames, pad_frames), mode="constant", value=0.0)
         band_gains = F.interpolate(band_gains_pad, size=t_stft, mode="linear", align_corners=False)
         bin_gains = torch.matmul(self.noise_band_mat.T.unsqueeze(0), band_gains)
-        shaped_spec = noise_spec * (bin_gains**1.6) * a.noise_gain
+        shaped_spec = noise_spec * (bin_gains**1.8) * a.noise_gain
         noise_padded = torch.istft(
             shaped_spec,
             n_fft=self._noise_fft,
